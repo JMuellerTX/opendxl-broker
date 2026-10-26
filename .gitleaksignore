@@ -1,0 +1,3 @@
+# Example password in a comment of console-credentials.sh; kept on purpose, builds use the value.
+3fe19af612d972f0601af6b084caa52bf6137d88:dxlbroker/console-credentials.sh:generic-api-key:13
+dxlbroker/console-credentials.sh:generic-api-key:13
