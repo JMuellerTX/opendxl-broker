@@ -90,6 +90,7 @@ int mqtt3_socket_accept(struct mosquitto_db *db, int listensock)
     if(new_sock == INVALID_SOCKET) return -1;
 
     if(_mosquitto_socket_nonblock(new_sock)){
+        COMPAT_CLOSE(new_sock);
         return INVALID_SOCKET;
     }
 
@@ -150,6 +151,10 @@ int mqtt3_socket_accept(struct mosquitto_db *db, int listensock)
                         SSL_set_ex_data(new_context->ssl, tls_ex_index_listener, &db->config->listeners[i]);
                         new_context->want_write = true;
                         bio = BIO_new_socket((int)new_sock, BIO_NOCLOSE);
+                        if(!bio){
+                            mqtt3_context_cleanup(NULL, new_context, true, true /* DXL */);
+                            return -1;
+                        }
                         SSL_set_bio(new_context->ssl, bio, bio);
                         rc = SSL_accept(new_context->ssl);
                         if(rc != 1){
@@ -232,8 +237,17 @@ int mosquitto_process_client_certificate(X509_STORE_CTX *ctx, struct mosquitto *
                     HASH_FIND_STR(context->cert_hashes, sha1str, s);
                     if(!s){
                         s = (struct cert_hashes*)_mosquitto_malloc(sizeof(struct cert_hashes));
-                        s->cert_sha1 = strdup(sha1str);
-                        HASH_ADD_KEYPTR(hh, context->cert_hashes, s->cert_sha1, (unsigned int)strlen(s->cert_sha1), s);
+                        if(!s){
+                            succeeded = 0;
+                        }else{
+                            s->cert_sha1 = strdup(sha1str);
+                            if(!s->cert_sha1){
+                                _mosquitto_free(s);
+                                succeeded = 0;
+                            }else{
+                                HASH_ADD_KEYPTR(hh, context->cert_hashes, s->cert_sha1, (unsigned int)strlen(s->cert_sha1), s);
+                            }
+                        }
                     }
                 }
 
@@ -325,7 +339,12 @@ static int client_certificate_verify(int preverify_ok, X509_STORE_CTX *ctx)
 static void _close_listener_sockets(struct _mqtt3_listener *listener)
 {
     int i;
-    if(!listener || !listener->socks) return;
+    if(!listener) return;
+    if(listener->ssl_ctx){
+        SSL_CTX_free(listener->ssl_ctx);
+        listener->ssl_ctx = NULL;
+    }
+    if(!listener->socks) return;
     for(i = 0; i < listener->sock_count; i++){
         if(listener->socks[i] != INVALID_SOCKET){
             COMPAT_CLOSE(listener->socks[i]);
@@ -394,14 +413,19 @@ int mqtt3_socket_listen(struct _mqtt3_listener *listener)
                 _mosquitto_log_printf(NULL, MOSQ_LOG_WARNING, "Warning: %s", strerror_r(errno, buf, 256));
             continue;
         }
-        listener->sock_count++;
-        listener->socks = (int *)_mosquitto_realloc(listener->socks, sizeof(int)*listener->sock_count);
-        if(!listener->socks){
-            _mosquitto_log_printf(NULL, MOSQ_LOG_ERR, "Error: Out of memory.");
-            freeaddrinfo(ainfo);
-            return MOSQ_ERR_NOMEM;
+        {
+            int *new_socks = (int *)_mosquitto_realloc(listener->socks, sizeof(int)*(listener->sock_count + 1));
+            if(!new_socks){
+                COMPAT_CLOSE(sock);
+                _mosquitto_log_printf(NULL, MOSQ_LOG_ERR, "Error: Out of memory.");
+                freeaddrinfo(ainfo);
+                _close_listener_sockets(listener);
+                return MOSQ_ERR_NOMEM;
+            }
+            listener->socks = new_socks;
+            listener->sock_count++;
+            listener->socks[listener->sock_count-1] = sock;
         }
-        listener->socks[listener->sock_count-1] = sock;
 
         ss_opt = 1;
         setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &ss_opt, sizeof(ss_opt));
@@ -540,7 +564,7 @@ int mqtt3_socket_listen(struct _mqtt3_listener *listener)
                 rc = SSL_CTX_set_cipher_list(listener->ssl_ctx, "DEFAULT:!aNULL:!eNULL:!LOW:!EXPORT:!SSLv2:@STRENGTH");
                 if(rc == 0){
                     _mosquitto_log_printf(NULL, MOSQ_LOG_ERR,
-                        "Error: Unable to set TLS ciphers. Check cipher list \"%s\".", listener->ciphers);
+                        "Error: Unable to set default TLS ciphers.");
                     _close_listener_sockets(listener);
                     return 1;
                 }
@@ -597,6 +621,11 @@ int mqtt3_socket_listen(struct _mqtt3_listener *listener)
                     return 1;
                 }
                 lookup = X509_STORE_add_lookup(store, X509_LOOKUP_file());
+                if(!lookup){
+                    _mosquitto_log_printf(NULL, MOSQ_LOG_ERR, "Error: Unable to add TLS CRL lookup.");
+                    _close_listener_sockets(listener);
+                    return 1;
+                }
                 rc = X509_load_crl_file(lookup, listener->crlfile, X509_FILETYPE_PEM);
                 if(rc != 1){
                     _mosquitto_log_printf(NULL, MOSQ_LOG_ERR,

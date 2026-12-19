@@ -496,7 +496,7 @@ bool CoreMessageHandlerService::setDxlMessageFields(
         if( !isSourceBridge ) // Message from a local client
         {            
             // Sets the tenant GUID of the source
-            message->setSourceTenantGuid( sourceTenantGuid );
+            message->setSourceTenantGuid( sourceTenantGuid ? sourceTenantGuid : "" );
 
             if( SL_LOG.isDebugEnabled() )
             {
@@ -517,7 +517,7 @@ bool CoreMessageHandlerService::setDxlMessageFields(
 
                     // If the destination tenant is not the same as the source client 
                     // and it is not ops reject the message
-                    if( ( strcmp( guid, sourceTenantGuid ) != 0 ) && 
+                    if( ( !sourceTenantGuid || strcmp( guid, sourceTenantGuid ) != 0 ) && 
                         ( strcmp( guid, opsTenantGuid ) != 0 ) )
                     {
                         if( SL_LOG.isDebugEnabled() )

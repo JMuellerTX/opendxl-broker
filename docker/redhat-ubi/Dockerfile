@@ -25,7 +25,7 @@ ARG DXL_BOOTSTRAP_PIP_SPEC="git+https://github.com/JMuellerTX/opendxl-bootstrap-
 # Packages (Boost, build tools). The distribution OpenSSL is only used to
 # bootstrap; the broker links against the OpenSSL built below.
 RUN dnf group install -y "Development Tools" \
-    && dnf install -y openssl-devel boost-devel cmake libuuid-devel wget git python3 python3-pip
+    && dnf install -y openssl-devel boost-devel cmake libuuid-devel wget git patch perl-core python3 python3-pip
 
 # OpenSSL. No distribution ships 4.x yet, so it is built from source into
 # /opt/openssl and everything downstream is pointed at it. Keeping it in its own

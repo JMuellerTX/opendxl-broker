@@ -52,8 +52,9 @@ int _mosquitto_server_certificate_verify(int preverify_ok, X509_STORE_CTX *ctx)
     if(!preverify_ok) return 0;
 
     ssl = (SSL *)X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx());
+    if(!ssl) return 0;
     mosq = (struct mosquitto *)SSL_get_ex_data(ssl, tls_ex_index_mosq);
-    if(!mosq) return 0;
+    if(!mosq || !mosq->bridge || !mosq->bridge->addresses) return 0;
 
     if(mosq->tls_insecure == false){
         if(X509_STORE_CTX_get_error_depth(ctx) == 0){
@@ -75,16 +76,22 @@ int _mosquitto_server_certificate_verify(int preverify_ok, X509_STORE_CTX *ctx)
 int _mosquitto_verify_certificate_hostname(X509 *cert, const char *hostname)
 {
     int i;
+    int cn_len;
+    size_t host_len;
     char name[256];
     const X509_NAME *subj;
     bool have_san_dns = false;
     STACK_OF(GENERAL_NAME) *san;
     const GENERAL_NAME *nval;
     const unsigned char *data;
+    int data_len;
     unsigned char ipv6_addr[16];
     unsigned char ipv4_addr[4];
     int ipv6_ok;
     int ipv4_ok;
+
+    if(!cert || !hostname) return 0;
+    host_len = strlen(hostname);
 
     ipv6_ok = inet_pton(AF_INET6, hostname, &ipv6_addr);
     ipv4_ok = inet_pton(AF_INET, hostname, &ipv4_addr);
@@ -95,32 +102,42 @@ int _mosquitto_verify_certificate_hostname(X509 *cert, const char *hostname)
             nval = sk_GENERAL_NAME_value(san, i);
             if(nval->type == GEN_DNS){
                 data = ASN1_STRING_get0_data(nval->d.dNSName);
-                if(data && !strcasecmp((char *)data, hostname)){
+                data_len = ASN1_STRING_length(nval->d.dNSName);
+                if(data && data_len >= 0 && (size_t)data_len == host_len &&
+                        memchr(data, '\0', (size_t)data_len) == NULL &&
+                        !strncasecmp((const char *)data, hostname, host_len)){
+                    GENERAL_NAMES_free(san);
                     return 1;
                 }
                 have_san_dns = true;
             }else if(nval->type == GEN_IPADD){
                 data = ASN1_STRING_get0_data(nval->d.iPAddress);
-                if(ASN1_STRING_length(nval->d.iPAddress) == 4 && ipv4_ok){
+                data_len = ASN1_STRING_length(nval->d.iPAddress);
+                if(data && data_len == 4 && ipv4_ok){
                     if(!memcmp(ipv4_addr, data, 4)){
+                        GENERAL_NAMES_free(san);
                         return 1;
                     }
-                }else if(ASN1_STRING_length(nval->d.iPAddress) == 16 && ipv6_ok){
+                }else if(data && data_len == 16 && ipv6_ok){
                     if(!memcmp(ipv6_addr, data, 16)){
+                        GENERAL_NAMES_free(san);
                         return 1;
                     }
                 }
             }
         }
+        GENERAL_NAMES_free(san);
         if(have_san_dns){
             /* Only check CN if subjectAltName DNS entry does not exist. */
             return 0;
         }
     }
     subj = X509_get_subject_name(cert);
-    if(X509_NAME_get_text_by_NID(subj, NID_commonName, name, sizeof(name)) > 0){
-        name[sizeof(name) - 1] = '\0';
-        if(!strcasecmp(name, hostname)) return 1;
+    cn_len = X509_NAME_get_text_by_NID(subj, NID_commonName, name, sizeof(name));
+    if(cn_len > 0 && (size_t)cn_len == host_len &&
+            memchr(name, '\0', (size_t)cn_len) == NULL &&
+            !strncasecmp(name, hostname, host_len)){
+        return 1;
     }
     return 0;
 }

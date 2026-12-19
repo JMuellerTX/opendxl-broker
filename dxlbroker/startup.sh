@@ -308,14 +308,21 @@ case "$TLS_VERSION" in
 esac
 echo "  TLS cipher mode: ${DXL_TLS_MODE:-modern} (${TLS_CIPHERS})"
 echo "  TLS version: ${TLS_VERSION:-any (TLS 1.2 and up)}"
-sed -i "s|^ciphers=.*|ciphers=${TLS_CIPHERS}|" $DVOL_CONFIG_DEFAULTS_FILE     || { fail 'Error setting cipher list in config file.'; }
-if grep -q '^tlsVersion=' $DVOL_CONFIG_DEFAULTS_FILE; then
-    sed -i "s|^tlsVersion=.*|tlsVersion=${TLS_VERSION}|" $DVOL_CONFIG_DEFAULTS_FILE \
-        || { fail 'Error setting TLS version in config file.'; }
-else
-    printf '\n# The TLS protocol version the listeners are pinned to (DXL_TLS_VERSION)\ntlsVersion=%s\n' "$TLS_VERSION" >> $DVOL_CONFIG_DEFAULTS_FILE \
-        || { fail 'Error adding TLS version to config file.'; }
-fi
+TLS_CIPHERS="$TLS_CIPHERS" TLS_VERSION="$TLS_VERSION" \
+    awk 'BEGIN { c = ENVIRON["TLS_CIPHERS"]; v = ENVIRON["TLS_VERSION"]; found_v = 0 }
+         /^ciphers=/ { print "ciphers=" c; next }
+         /^tlsVersion=/ { print "tlsVersion=" v; found_v = 1; next }
+         { print }
+         END {
+             if (!found_v) {
+                 print ""
+                 print "# The TLS protocol version the listeners are pinned to (DXL_TLS_VERSION)"
+                 print "tlsVersion=" v
+             }
+         }' "$DVOL_CONFIG_DEFAULTS_FILE" > "$DVOL_CONFIG_DEFAULTS_FILE.new" \
+    || { fail 'Error setting TLS configuration in config file.'; }
+mv "$DVOL_CONFIG_DEFAULTS_FILE.new" "$DVOL_CONFIG_DEFAULTS_FILE" \
+    || { fail 'Error replacing broker defaults configuration file.'; }
 
 #
 # Client connect/disconnect events (applied on every start, environment driven)
@@ -345,8 +352,8 @@ fi
 # Read broker identifier from configuration file
 #
 
-BROKER_ID=$(awk -F"brokerId *= *" '{printf $2}' $DVOL_CONFIG_DEFAULTS_FILE)
-if [ -z $BROKER_ID ]; then
+BROKER_ID=$(awk -F"brokerId *= *" '{printf $2}' "$DVOL_CONFIG_DEFAULTS_FILE")
+if [ -z "$BROKER_ID" ]; then
     fail 'Unable to find broker identifier in configuration file.'
 fi
 
@@ -382,53 +389,58 @@ else
     # No CA files exist, generate them.
     echo "Generating certificate files..."
 
-    # Create Client CA
+    # Create Client CA (umask 077 so generated private keys are owner-only)
     # keyUsage: RFC 5280 requires it for CA certificates (strict verifiers such
     # as the default Python >= 3.13 ssl context reject CA certificates without it)
-    openssl req -new -passout pass:"$CERT_PASS" -subj "/CN=OpenDxlClientCA-$BROKER_ID" -x509 -days $CERT_DAYS \
+    ( umask 077 && DXL_CERT_PASS="$CERT_PASS" openssl req -new -passout env:DXL_CERT_PASS \
+        -subj "/CN=OpenDxlClientCA-$BROKER_ID" -x509 -days "$CERT_DAYS" \
         -extensions v3_ca -addext "keyUsage=critical,keyCertSign,cRLSign" \
-        -keyout $DVOL_CLIENT_CA_KEY_FILE -out $DVOL_CLIENT_CA_CERT_FILE \
+        -keyout "$DVOL_CLIENT_CA_KEY_FILE" -out "$DVOL_CLIENT_CA_CERT_FILE" ) \
         || { fail 'Error creating client CA.'; }
 
     # Generate Broker CA CSR
-    openssl req -out $DVOL_BROKER_CA_CSR_FILE -subj "/CN=OpenDxlBrokerCA-$BROKER_ID" -new -newkey rsa:2048 -nodes \
-        -keyout $DVOL_BROKER_CA_KEY_FILE \
+    ( umask 077 && openssl req -out "$DVOL_BROKER_CA_CSR_FILE" \
+        -subj "/CN=OpenDxlBrokerCA-$BROKER_ID" -new -newkey rsa:2048 -nodes \
+        -keyout "$DVOL_BROKER_CA_KEY_FILE" ) \
         || { fail 'Error generating broker CA certificate signing request.'; }
 
     # Create V3 extension file (CA is true)
-    printf "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n" > $DVOL_BROKER_V3_EXT_FILE \
+    printf "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n" > "$DVOL_BROKER_V3_EXT_FILE" \
         || { fail 'Error creating broker CA V3 extension file.'; }
 
     # Sign Broker CA CSR
-    openssl x509 -req -passin pass:"$CERT_PASS" -in $DVOL_BROKER_CA_CSR_FILE -CA $DVOL_CLIENT_CA_CERT_FILE \
-        -CAkey $DVOL_CLIENT_CA_KEY_FILE -CAcreateserial -out $DVOL_BROKER_CA_CERT_FILE -days $CERT_DAYS \
-         -extfile $DVOL_BROKER_V3_EXT_FILE \
+    DXL_CERT_PASS="$CERT_PASS" openssl x509 -req -passin env:DXL_CERT_PASS \
+        -in "$DVOL_BROKER_CA_CSR_FILE" -CA "$DVOL_CLIENT_CA_CERT_FILE" \
+        -CAkey "$DVOL_CLIENT_CA_KEY_FILE" -CAcreateserial -out "$DVOL_BROKER_CA_CERT_FILE" -days "$CERT_DAYS" \
+        -extfile "$DVOL_BROKER_V3_EXT_FILE" \
         || { fail 'Error signing broker CA.'; }
 
     # Capture Broker CA fingerprint
-    openssl x509 -in $DVOL_BROKER_CA_CERT_FILE -fingerprint -noout \
-        | sed -e 's/://g' -e 's/.*=\(.*\)/\L\1/' > $DVOL_BROKER_CAS_LIST_FILE \
+    openssl x509 -in "$DVOL_BROKER_CA_CERT_FILE" -fingerprint -noout \
+        | sed -e 's/://g' -e 's/.*=\(.*\)/\L\1/' > "$DVOL_BROKER_CAS_LIST_FILE" \
         || { fail 'Error determining broker CA fingerprint'; }
 
     # Append Client CA to Broker CA
-    cat $DVOL_CLIENT_CA_CERT_FILE >> $DVOL_BROKER_CA_CERT_FILE \
+    cat "$DVOL_CLIENT_CA_CERT_FILE" >> "$DVOL_BROKER_CA_CERT_FILE" \
         || { fail 'Unable to append Client CA to Broker CA.'; }
 
     # Create broker CSR
-    openssl req -out $DVOL_BROKER_CSR_FILE -subj "/CN=OpenDxlBroker-$BROKER_ID" -new -newkey rsa:2048 -nodes -keyout \
-        $DVOL_BROKER_KEY_FILE \
+    ( umask 077 && openssl req -out "$DVOL_BROKER_CSR_FILE" \
+        -subj "/CN=OpenDxlBroker-$BROKER_ID" -new -newkey rsa:2048 -nodes \
+        -keyout "$DVOL_BROKER_KEY_FILE" ) \
         || { fail 'Error generating broker CSR.'; }
 
     # Create V3 extension file (CA is false)
     # clientAuth: the broker certificate is also used as client certificate by
     # the embedded console and for bridging
-    printf "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth,clientAuth\n" > $DVOL_BROKER_V3_EXT_FILE \
+    printf "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth,clientAuth\n" > "$DVOL_BROKER_V3_EXT_FILE" \
         || { fail 'Error creating broker V3 extension file.'; }
 
     # Sign the Broker CSR
-    openssl x509 -req -passin pass:"$CERT_PASS" -in $DVOL_BROKER_CSR_FILE -CA $DVOL_BROKER_CA_CERT_FILE \
-        -CAkey $DVOL_BROKER_CA_KEY_FILE -CAcreateserial -out $DVOL_BROKER_CERT_FILE -days $CERT_DAYS \
-        -extfile $DVOL_BROKER_V3_EXT_FILE \
+    DXL_CERT_PASS="$CERT_PASS" openssl x509 -req -passin env:DXL_CERT_PASS \
+        -in "$DVOL_BROKER_CSR_FILE" -CA "$DVOL_BROKER_CA_CERT_FILE" \
+        -CAkey "$DVOL_BROKER_CA_KEY_FILE" -CAcreateserial -out "$DVOL_BROKER_CERT_FILE" -days "$CERT_DAYS" \
+        -extfile "$DVOL_BROKER_V3_EXT_FILE" \
         || { fail 'Error signing broker CSR.'; }
 
     # Remove temporary files

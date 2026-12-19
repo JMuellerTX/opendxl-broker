@@ -51,7 +51,7 @@ yes | cp -f $DOCKERFILE_TEMPLATE $RH_UBI_DOCKERFILE \
 sed -i "s,@BUILDER_IMAGE@,quay.io/centos/centos:stream9,g" $RH_UBI_DOCKERFILE \
     || { fail 'Error setting builder image (RedHat UBI).'; }
 INSTALL_BUILDER_PACKAGES='dnf group install -y "Development Tools" \\\n'\
-'    \&\& dnf install -y openssl-devel boost-devel cmake libuuid-devel wget git python3 python3-pip'
+'    \&\& dnf install -y openssl-devel boost-devel cmake libuuid-devel wget git patch perl-core python3 python3-pip'
 sed -i "s,@INSTALL_BUILDER_PACKAGES@,$INSTALL_BUILDER_PACKAGES,g" $RH_UBI_DOCKERFILE \
     || { fail 'Error setting builder packages (RedHat UBI).'; }
 sed -i "s,@BROKER_IMAGE@,registry.access.redhat.com/ubi9/ubi-minimal:latest,g" $RH_UBI_DOCKERFILE \

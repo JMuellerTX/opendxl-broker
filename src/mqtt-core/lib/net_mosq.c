@@ -258,6 +258,8 @@ int _mosquitto_try_connect(const char *host, uint16_t port, int *sock, const cha
         }else if(rp->ai_family == PF_INET6){
             ((struct sockaddr_in6 *)rp->ai_addr)->sin6_port = htons(port);
         }else{
+            COMPAT_CLOSE(*sock);
+            *sock = INVALID_SOCKET;
             continue;
         }
 
@@ -269,6 +271,7 @@ int _mosquitto_try_connect(const char *host, uint16_t port, int *sock, const cha
             }
             if(!rp_bind){
                 COMPAT_CLOSE(*sock);
+                *sock = INVALID_SOCKET;
                 continue;
             }
         }
@@ -277,6 +280,7 @@ int _mosquitto_try_connect(const char *host, uint16_t port, int *sock, const cha
             /* Set non-blocking */
             if(_mosquitto_socket_nonblock(*sock)){
                 COMPAT_CLOSE(*sock);
+                *sock = INVALID_SOCKET;
                 continue;
             }
         }
@@ -287,6 +291,7 @@ int _mosquitto_try_connect(const char *host, uint16_t port, int *sock, const cha
                 /* Set non-blocking */
                 if(_mosquitto_socket_nonblock(*sock)){
                     COMPAT_CLOSE(*sock);
+                    *sock = INVALID_SOCKET;
                     continue;
                 }
             }
@@ -332,6 +337,8 @@ int _mosquitto_socket_connect(struct mosquitto *mosq, const char *host, uint16_t
         return rc;
     }
 
+    mosq->sock = sock;
+
     if(mosq->tls_cafile || mosq->tls_capath){
         /* Bridge connections: same reasoning as the listener in net.c. The
          * version-locked client methods are gone in OpenSSL 4.0, so the context
@@ -352,7 +359,7 @@ int _mosquitto_socket_connect(struct mosquitto *mosq, const char *host, uint16_t
                     tls_max_version = TLS1_VERSION;
                 }else{
                     _mosquitto_log_printf(mosq, MOSQ_LOG_ERR, "Error: Protocol %s not supported.", mosq->tls_version);
-                    COMPAT_CLOSE(sock);
+                    _mosquitto_socket_close(mosq);
                     return MOSQ_ERR_INVAL;
                 }
             }else if(mosq->tls_version){
@@ -362,13 +369,13 @@ int _mosquitto_socket_connect(struct mosquitto *mosq, const char *host, uint16_t
             mosq->ssl_ctx = SSL_CTX_new(TLS_client_method());
             if(!mosq->ssl_ctx){
                 _mosquitto_log_printf(mosq, MOSQ_LOG_ERR, "Error: Unable to create TLS context.");
-                COMPAT_CLOSE(sock);
+                _mosquitto_socket_close(mosq);
                 return MOSQ_ERR_TLS;
             }
             if(!SSL_CTX_set_min_proto_version(mosq->ssl_ctx, tls_min_version)
                 || !SSL_CTX_set_max_proto_version(mosq->ssl_ctx, tls_max_version)){
                 _mosquitto_log_printf(mosq, MOSQ_LOG_ERR, "Error: Unable to set the TLS protocol version range.");
-                COMPAT_CLOSE(sock);
+                _mosquitto_socket_close(mosq);
                 return MOSQ_ERR_TLS;
             }
         }
@@ -643,7 +650,7 @@ ssize_t _mosquitto_net_write(struct mosquitto *mosq, void *buf, size_t count)
     errno = 0;
     if(mosq->ssl){
         ret = SSL_write(mosq->ssl, buf, (int)count);
-        if(ret < 0){
+        if(ret <= 0){
             err = SSL_get_error(mosq->ssl, ret);
             if(err == SSL_ERROR_WANT_READ){
                 ret = -1;

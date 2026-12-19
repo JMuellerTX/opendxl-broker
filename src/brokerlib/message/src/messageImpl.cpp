@@ -62,8 +62,10 @@ dxl_message_error_t initBaseMessage( struct dxl_message_context_t* /*context*/,
 /******************************************************************************/
 {
     base->messageType = messageType;
-    base->sourceClientId = strdup(clientId);
+    base->sourceClientId = strdup(clientId ? clientId : "");
     base->sourceClientInstanceId = strdup(clientInstanceId ? clientInstanceId : "");
+    if ( !base->sourceClientId || !base->sourceClientInstanceId )
+        return DXLMP_NO_MEMORY;
 
     if ( messageId )
         base->messageId = strdup(messageId);
@@ -117,7 +119,7 @@ dxl_message_error_t createDxlMessage(struct  dxl_message_context_t *context,
     ret = initBaseMessage(context, pMsg, messageType, clientId, clientInstanceId, messageId);
     if ( ret != DXLMP_OK )
     {
-        free(pMsg); /* message is invalid, free with free and not the normal mechanism */
+        freeDxlMessage(context, pMsg);
         return ret;
     }
 
@@ -157,7 +159,10 @@ dxl_message_error_t createDxlMessage(struct  dxl_message_context_t *context,
     // Default source tenant GUID initialization.
     pMsg->sourceTenantGuid = strdup( "" );
     if( !pMsg->sourceTenantGuid )
+    {
+        freeDxlMessage(context, pMsg);
         return DXLMP_NO_MEMORY;
+    }
 
     // CHECK :  the next line could be REMOVED, because the type was already set
     //          in initBaseMessage() method call.
@@ -414,7 +419,11 @@ void setDxlMessageDestinationTopic(struct dxl_message_context_t* /*context*/,
     dxl_message_t* message, const char* topic)
 /******************************************************************************/
 {
-    message->destinationTopic = strdup(topic);
+    if( message->destinationTopic )
+    {
+        free( (void *)message->destinationTopic );
+    }
+    message->destinationTopic = topic ? strdup(topic) : NULL;
 }
 
 /******************************************************************************/
@@ -961,7 +970,14 @@ dxl_message_error_t dxlMessageToBytes( struct  dxl_message_context_t *context,
 
     /* Copy data */
     *bytes = (unsigned char*)malloc(buffer->size);
-    memcpy((void*)*bytes, buffer->data, buffer->size);
+    if ( !*bytes )
+    {
+        *size = 0;
+        msgpack_sbuffer_destroy(buffer);
+        return DXLMP_NO_MEMORY;
+    }
+    if ( buffer->size > 0 )
+        memcpy((void*)*bytes, buffer->data, buffer->size);
 
     *size = buffer->size;
     msgpack_sbuffer_destroy(buffer);
@@ -1084,7 +1100,8 @@ dxl_message_error_t unpackRaw(msgpack_unpacker *unpack,
         return DXLMP_NO_MEMORY;
     }
 
-    memcpy(*bufferOut, result.data.via.bin.ptr, result.data.via.bin.size);
+    if ( result.data.via.bin.size > 0 )
+        memcpy(*bufferOut, result.data.via.bin.ptr, result.data.via.bin.size);
     *bufferSize = result.data.via.bin.size + (addNullTerminator ? 1 : 0);
 
     msgpack_unpacked_destroy(&result);
@@ -1148,9 +1165,12 @@ static dxl_message_error_t unpackStringArray(msgpack_unpacker *unpack,
                 *stringArraySize = 0;
                 return DXLMP_NO_MEMORY;
             }
-            memcpy((*stringArray)[i],
-                result.data.via.array.ptr[i].via.bin.ptr,
-                result.data.via.array.ptr[i].via.bin.size);
+            if( result.data.via.array.ptr[i].via.bin.size > 0 )
+            {
+                memcpy((*stringArray)[i],
+                    result.data.via.array.ptr[i].via.bin.ptr,
+                    result.data.via.array.ptr[i].via.bin.size);
+            }
         }
         *stringArraySize = mpArraySize;
     }
@@ -1188,11 +1208,11 @@ static dxl_message_error_t copyStringArray(
     if( sourceArray && sourceArraySize > 0 )
     {
         *destArray = (char**)calloc(sourceArraySize, sizeof(char*));
-        *destArraySize = sourceArraySize;
         if( !(*destArray ) )
         {
             return DXLMP_NO_MEMORY;
         }
+        *destArraySize = sourceArraySize;
         for( i = 0; i < sourceArraySize; i++ )
         {
             (*destArray)[i] = strdup( sourceArray[i] );
@@ -1232,36 +1252,45 @@ void freeDxlMessage(struct  dxl_message_context_t* /*context*/,
 
         if ( message->messageType == DXLMP_REQUEST )
         {
-            if ( message->dxl_message_specificData.requestData->replyToTopic )
-                free((void*)message->dxl_message_specificData.requestData->replyToTopic);
+            if ( message->dxl_message_specificData.requestData )
+            {
+                if ( message->dxl_message_specificData.requestData->replyToTopic )
+                    free((void*)message->dxl_message_specificData.requestData->replyToTopic);
 
-            if ( message->dxl_message_specificData.requestData->serviceInstanceId )
-                free((void*)message->dxl_message_specificData.requestData->serviceInstanceId);
+                if ( message->dxl_message_specificData.requestData->serviceInstanceId )
+                    free((void*)message->dxl_message_specificData.requestData->serviceInstanceId);
 
-            free(message->dxl_message_specificData.requestData);
+                free(message->dxl_message_specificData.requestData);
+            }
         }
         else if ( message->messageType == DXLMP_RESPONSE )
         {
-            if ( message->dxl_message_specificData.responseData->requestMessageId )
-                free((void*)message->dxl_message_specificData.responseData->requestMessageId);
+            if ( message->dxl_message_specificData.responseData )
+            {
+                if ( message->dxl_message_specificData.responseData->requestMessageId )
+                    free((void*)message->dxl_message_specificData.responseData->requestMessageId);
 
-            if ( message->dxl_message_specificData.responseData->serviceInstanceId )
-                free((void*)message->dxl_message_specificData.responseData->serviceInstanceId);
+                if ( message->dxl_message_specificData.responseData->serviceInstanceId )
+                    free((void*)message->dxl_message_specificData.responseData->serviceInstanceId);
 
-            free(message->dxl_message_specificData.responseData);
+                free(message->dxl_message_specificData.responseData);
+            }
         }
         else if ( message->messageType == DXLMP_RESPONSE_ERROR )
         {
-            if ( message->dxl_message_specificData.responseErrorData->serviceInstanceId )
-                free((void*)message->dxl_message_specificData.responseErrorData->serviceInstanceId);
+            if ( message->dxl_message_specificData.responseErrorData )
+            {
+                if ( message->dxl_message_specificData.responseErrorData->serviceInstanceId )
+                    free((void*)message->dxl_message_specificData.responseErrorData->serviceInstanceId);
 
-            if ( message->dxl_message_specificData.responseErrorData->errorMessage )
-                free((void*)message->dxl_message_specificData.responseErrorData->errorMessage);
+                if ( message->dxl_message_specificData.responseErrorData->errorMessage )
+                    free((void*)message->dxl_message_specificData.responseErrorData->errorMessage);
 
-            if ( message->dxl_message_specificData.responseErrorData->requestMessageId )
-                free((void*)message->dxl_message_specificData.responseErrorData->requestMessageId);
+                if ( message->dxl_message_specificData.responseErrorData->requestMessageId )
+                    free((void*)message->dxl_message_specificData.responseErrorData->requestMessageId);
 
-            free(message->dxl_message_specificData.responseErrorData);
+                free(message->dxl_message_specificData.responseErrorData);
+            }
         }
 
         if ( message->destinationTopic )
@@ -1318,11 +1347,17 @@ dxl_message_error_t setDxlMessagePayload(struct  dxl_message_context_t* /*contex
 /******************************************************************************/
 {
     if ( message->payload )
+    {
         free((void*)message->payload);
+        message->payload = NULL;
+    }
+    message->payloadSize = 0;
 
-    if ( size )
+    if ( size && buffer )
     {
         message->payload = (unsigned char*)malloc(size);
+        if ( !message->payload )
+            return DXLMP_NO_MEMORY;
         message->payloadSize = size;
         memcpy((void*)message->payload, buffer, size);
     }

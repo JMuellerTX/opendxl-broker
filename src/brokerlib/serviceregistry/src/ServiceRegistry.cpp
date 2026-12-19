@@ -151,11 +151,6 @@ void ServiceRegistry::registerService( serviceRegistrationPtr_t reg )
 
     // Send a register event to the other brokers if it is a local service
     sendServiceRegistrationEvent( reg );
-
-    if( BrokerSettings::isMultiTenantModeEnabled() && !reg->isOps() )
-    {
-        TenantMetricsService::getInstance().updateTenantServiceCount( reg->getClientTenantGuid().c_str(), 1 );
-    }
 }
 
 /** {@inheritDoc} */
@@ -165,11 +160,6 @@ void ServiceRegistry::unregisterService( const std::string& serviceGuid, bool fi
     if( reg.get() )
     {
         doUnregisterService( reg, fireEvent );
-
-        if( BrokerSettings::isMultiTenantModeEnabled() && !reg->isOps() )
-        {
-            TenantMetricsService::getInstance().updateTenantServiceCount( reg->getClientTenantGuid().c_str(), -1 );
-        }
     }
 }
 
@@ -226,6 +216,11 @@ void ServiceRegistry::doUnregisterService( serviceRegistrationPtr_t reg, bool fi
         }
         // Decrement # of Local Services Register
         decLocalSvc( reg );
+
+        if( BrokerSettings::isMultiTenantModeEnabled() && !reg->isOps() )
+        {
+            TenantMetricsService::getInstance().updateTenantServiceCount( reg->getClientTenantGuid().c_str(), -1 );
+        }
 
         if( !BrokerSettings::isMultiTenantModeEnabled() || reg->isOps() )
         {
@@ -285,6 +280,11 @@ void ServiceRegistry::addService( const serviceRegistrationPtr_t reg )
     }
     // Increment the number of local Svc register
     incLocalSvc( reg );
+
+    if( BrokerSettings::isMultiTenantModeEnabled() && !reg->isOps() )
+    {
+        TenantMetricsService::getInstance().updateTenantServiceCount( reg->getClientTenantGuid().c_str(), 1 );
+    }
 }
 
 /** {@inheritDoc} */

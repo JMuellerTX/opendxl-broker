@@ -62,8 +62,13 @@ static string lookupCertExtension( int asn1nid )
     X509 *cert = NULL;
     int ret;
 
-    // Create the Input/Output BIO's.                             
+    // Create the Input/Output BIO's.
     certbio = BIO_new( BIO_s_file() );
+    if( !certbio )
+    {
+        SL_START << "Error allocating BIO for certificate" << SL_ERROR_END;
+        return retVal;
+    }
 
     // Read the certificate
     ret = BIO_read_filename( certbio, BrokerSettings::getBrokerCertFile().c_str() );
