@@ -142,8 +142,7 @@ void ServiceRegistry::registerService( serviceRegistrationPtr_t reg )
         }
     }
 
-    if( ( !BrokerSettings::isMultiTenantModeEnabled() || reg->isOps() ) &&
-        ( reg->isOps() || reg->isManaged() ) )
+    if( !BrokerSettings::isMultiTenantModeEnabled() || reg->isOps() )
     {
         // Check for event to request related properties
         addEventToRequestPrefix( reg );
@@ -580,8 +579,7 @@ void ServiceRegistry::rebuildEventToRequestPrefixMap()
     for( auto serviceIter = m_servicesById.begin(); 
             serviceIter != m_servicesById.end(); serviceIter++ )
     {
-        if( ( !BrokerSettings::isMultiTenantModeEnabled() || serviceIter->second->isOps() ) &&
-            ( serviceIter->second->isOps() || serviceIter->second->isManaged() ) )
+        if( !BrokerSettings::isMultiTenantModeEnabled() || serviceIter->second->isOps() )
         {
             addEventToRequestPrefix( serviceIter->second );
         }
@@ -589,13 +587,31 @@ void ServiceRegistry::rebuildEventToRequestPrefixMap()
 }
 
 /** {@inheritDoc} */
-void ServiceRegistry::addEventToRequestPrefix( const serviceRegistrationPtr_t& regPtr )
+bool ServiceRegistry::isEventToRequestTopicAllowed( const std::string& eventTopic )
 {
-    if( !regPtr->isOps() && !regPtr->isManaged() )
+    // Broker events are never transformed. ('+' is not a wildcard in DXL)
+    if( eventTopic.empty() ||
+        eventTopic.find( '+' ) != std::string::npos ||
+        strncmp( eventTopic.c_str(), DXL_BROKER_EVENT_PREFIX, DXL_BROKER_EVENT_PREFIX_LEN ) == 0 )
     {
-        return;
+        return false;
     }
 
+    const size_t poundPos = eventTopic.find( '#' );
+    if( poundPos == std::string::npos )
+    {
+        return true;
+    }
+
+    // A wildcard must be the last level ("/foo/#"), and must not match every topic ("#", "/#")
+    return poundPos == eventTopic.length() - 1 &&
+        poundPos > 1 &&
+        eventTopic[ poundPos - 1 ] == '/';
+}
+
+/** {@inheritDoc} */
+void ServiceRegistry::addEventToRequestPrefix( const serviceRegistrationPtr_t& regPtr )
+{
     const unordered_map<std::string, std::string> md = regPtr->getMetaData();
 
     auto eventToRequestPrefix = md.find( EVENT_TO_REQUEST_PREFIX_PROP );
@@ -607,11 +623,10 @@ void ServiceRegistry::addEventToRequestPrefix( const serviceRegistrationPtr_t& r
             if( strncmp( mdItr->first.c_str(), EVENT_TO_REQUEST_TOPIC_PROP, topicLen ) == 0 )
             {
                 const std::string& eventTopic = mdItr->second;
-                if( eventTopic.empty() ||
-                    eventTopic.find( '#' ) != std::string::npos ||
-                    eventTopic.find( '+' ) != std::string::npos ||
-                    strncmp( eventTopic.c_str(), DXL_BROKER_EVENT_PREFIX, DXL_BROKER_EVENT_PREFIX_LEN ) == 0 )
+                if( !isEventToRequestTopicAllowed( eventTopic ) )
                 {
+                    SL_START << "Ignoring event to request topic of service " <<
+                        regPtr->getServiceGuid() << ": " << eventTopic << SL_WARN_END;
                     continue;
                 }
 

@@ -41,6 +41,19 @@ private:
         dxl::broker::message::DxlRequest* request ) const;
 
     /**
+     * Whether the specified service may receive the specified event as a request
+     *
+     * @param   service The service that would receive the request
+     * @param   mappedTopic The event topic (possibly a wildcard) the prefix was found for
+     * @param   prefix The request prefix that was found for the event
+     * @param   eventTopic The topic of the event
+     * @return  Whether the service may receive the event as a request
+     */
+    bool isEventToRequestAllowed(
+        const dxl::broker::service::serviceRegistrationPtr_t& service,
+        const std::string& mappedTopic, const std::string& prefix, const char* eventTopic ) const;
+
+    /**
      * Handles the processing of a DXL event
      *
      * @return  Whether the message should be propagated

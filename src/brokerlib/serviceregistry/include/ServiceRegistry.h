@@ -239,6 +239,15 @@ private:
     void rebuildEventToRequestPrefixMap();
 
     /**
+     * Whether events on the specified topic may be transformed into requests. The topic may
+     * end with a wildcard ("/foo/#"), but must not match every topic or be a broker event.
+     *
+     * @param   eventTopic The event topic, as specified in the meta-data of a service
+     * @return  Whether events on the specified topic may be transformed into requests
+     */
+    static bool isEventToRequestTopicAllowed( const std::string& eventTopic );
+
+    /**
      * Adds event to request mapping for the specified service
      *
      * @param   regPtr The registration

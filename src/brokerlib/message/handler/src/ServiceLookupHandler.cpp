@@ -11,6 +11,7 @@
 #include "message/handler/include/ServiceLookupHandler.h"
 #include "core/include/CoreUtil.h"
 #include "message/include/dxl_error_message.h"
+#include "topicauthorization/include/topicauthorizationservice.h"
 #include <cstring>
 
 using namespace std;
@@ -154,13 +155,53 @@ bool ServiceLookupHandler::handleRequest( const CoreMessageContext* context, Dxl
 }
 
 /** {@inheritDoc} */
+bool ServiceLookupHandler::isEventToRequestAllowed(
+    const serviceRegistrationPtr_t& service, const std::string& mappedTopic,
+    const std::string& prefix, const char* eventTopic ) const
+{
+    // The service receiving the request must have asked for this very transformation itself.
+    // Otherwise a client could direct events at the service of someone else.
+    const unordered_map<std::string, std::string> metaData = service->getMetaData();
+    auto servicePrefix = metaData.find( EVENT_TO_REQUEST_PREFIX_PROP );
+    if( servicePrefix == metaData.end() || servicePrefix->second != prefix )
+    {
+        return false;
+    }
+
+    bool hasTopic = false;
+    for( auto iter = metaData.begin(); !hasTopic && iter != metaData.end(); ++iter )
+    {
+        hasTopic = iter->second == mappedTopic &&
+            !strncmp( iter->first.c_str(), EVENT_TO_REQUEST_TOPIC_PROP, strlen( EVENT_TO_REQUEST_TOPIC_PROP ) );
+    }
+    if( !hasTopic )
+    {
+        return false;
+    }
+
+    // The request carries the payload of the event, so the client hosting the service must be
+    // authorized to receive the event.
+    const std::shared_ptr<TopicAuthorizationService> authService = TopicAuthorizationService::Instance();
+    return service->isManagedClient() ?
+        authService->isAuthorizedToSubscribe( service->getClientGuid(), eventTopic ) :
+        authService->isAuthorizedToSubscribe( service->getCertificatesUtHash(), eventTopic );
+}
+
+/** {@inheritDoc} */
 bool ServiceLookupHandler::handleEvent( CoreMessageContext* context, DxlEvent* dxlEvent ) const
 {
+    // Broker events are never transformed, not even if they match a wildcard ("/mcafee/#")
+    if( !strncmp( context->getTopic(), DXL_BROKER_EVENT_PREFIX, DXL_BROKER_EVENT_PREFIX_LEN ) )
+    {
+        return true;
+    }
+
     // Get the service registry
     ServiceRegistry& serviceRegistry = ServiceRegistry::getInstance();
 
     // Attempt to find prefix for the event
-    std::string prefix = serviceRegistry.getRequestPrefixForEvent( context->getTopic() );
+    std::string mappedTopic = context->getTopic();
+    std::string prefix = serviceRegistry.getRequestPrefixForEvent( mappedTopic );
     if( prefix.empty() )
     {
         char* wcTopic = CoreUtil::iterateWildcardBegin( context->getTopic() );
@@ -170,6 +211,7 @@ bool ServiceLookupHandler::handleEvent( CoreMessageContext* context, DxlEvent* d
             if( !prefix.empty() )
             {
                 // Found a prefix, stop looking
+                mappedTopic = wcTopic;
                 break;
             }
         }
@@ -184,7 +226,14 @@ bool ServiceLookupHandler::handleEvent( CoreMessageContext* context, DxlEvent* d
 
         serviceRegistrationPtr_t service = findServiceForTopic( requestTopic.c_str(), clientTenantGuid );
 
-        if( service.get() )
+        if( service.get() && !isEventToRequestAllowed( service, mappedTopic, prefix, context->getTopic() ) )
+        {
+            if( SL_LOG.isInfoEnabled() )
+                SL_START << "Not transforming event into a request, service " <<
+                    service->getServiceGuid() << " did not ask for it or is not authorized (" <<
+                    context->getTopic() << ")" << SL_INFO_END;
+        }
+        else if( service.get() )
         {
             // Create the response topic for the invoking client
             string responseTopic( DXL_CLIENT_PREFIX );
