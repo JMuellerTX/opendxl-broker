@@ -294,8 +294,8 @@ void DxlMessage::setOtherField( const string& name, const string& value )
         m_otherFields = new unordered_map<string,string>();
     }
 
-    // Insert the value
-    m_otherFields->insert( pair<string,string>( name, value ) );
+    // Set the value (replaces an existing one, which may have been supplied by a client)
+    (*m_otherFields)[ name ] = value;
 
     // Set that the other field writes are pending
     m_otherFieldsPending = true;
