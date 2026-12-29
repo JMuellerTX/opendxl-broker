@@ -67,6 +67,31 @@ docker run -d --name dxlbroker -p 8883:8883 -p 127.0.0.1:8443:8443 -p 8444:443 \
 With `DXL_CONSOLE_ENABLED=false` the container has no credentials at all; nothing can be
 provisioned against it, so bring certificates issued earlier.
 
+### Receiving events as requests
+
+A service can ask the broker to deliver events to it as requests, by adding this metadata
+to its registration:
+
+| Metadata | Example | Meaning |
+|---|---|---|
+| `eventToRequestTopic`, or any name starting with it | `/sample/event/#` | Event topic, optionally with a wildcard as its last level. |
+| `eventToRequestPrefix` | `/request` | Put in front of the event topic to form the request topic. |
+
+With these values an event on `/sample/event/a` also becomes a request on
+`/request/sample/event/a`, which goes to one of the services that offer that request topic
+and carry matching metadata themselves. There is one request per prefix, so services with
+different prefixes all see the event.
+
+- The client hosting the service must be authorized to receive the event topic.
+- Events sent to specific brokers, clients or tenants only reach a service that is among them.
+- The request carries the payload of the event, but not its other fields (such as `dxl.certs`).
+- A client can use at most 32 different prefixes; further ones are ignored.
+- In multi-tenant mode only services of the operator can receive events as requests.
+- Never transformed: events of the broker itself (`/mcafee/event/dxl/`), and events whose
+  request topic would start with `/mcafee/service/dxl/`, `/mcafee/event/dxl/` or `/mcafee/client/`.
+- Ignored in the metadata: the topics `#` and `/#`, wildcards anywhere but in the last level,
+  `+`, and an empty prefix or one containing a wildcard.
+
 ### Testing against all four profiles at once
 
 ```bash

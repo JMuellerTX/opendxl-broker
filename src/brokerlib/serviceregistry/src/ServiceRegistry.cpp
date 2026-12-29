@@ -114,6 +114,7 @@ void ServiceRegistry::registerService( serviceRegistrationPtr_t reg )
 
     serviceRegistrationPtr_t existingReg = findService( reg->getServiceGuid() );
     bool regExists = existingReg.get() != 0;
+    bool isAccepted = true;
 
     if( !regExists ) 
     {
@@ -127,7 +128,7 @@ void ServiceRegistry::registerService( serviceRegistrationPtr_t reg )
         if( ( reg->getClientGuid() == existingReg->getClientGuid() ) &&
             ( reg->getClientTenantGuid() == existingReg->getClientTenantGuid() ) )
         {
-            updateService( existingReg, reg );
+            isAccepted = updateService( existingReg, reg );
         }
         else 
         {    
@@ -142,10 +143,10 @@ void ServiceRegistry::registerService( serviceRegistrationPtr_t reg )
         }
     }
 
-    if( !BrokerSettings::isMultiTenantModeEnabled() || reg->isOps() )
+    if( isAccepted && ( !BrokerSettings::isMultiTenantModeEnabled() || reg->isOps() ) )
     {
         // Check for event to request related properties
-        addEventToRequestPrefix( reg );
+        addEventToRequestPrefix( reg, true );
     }
 
     // Send a register event to the other brokers if it is a local service
@@ -232,7 +233,7 @@ void ServiceRegistry::doUnregisterService( serviceRegistrationPtr_t reg, bool fi
 
                 if( SL_LOG.isDebugEnabled() )
                     SL_START << "Removed event to request: " << hasEventMapping->second
-                        << ", mapSize: " << m_eventToRequestPrefix.size() << SL_DEBUG_END;
+                        << ", mapSize: " << m_eventToRequestPrefixes.size() << SL_DEBUG_END;
             }
         }
 
@@ -287,7 +288,7 @@ void ServiceRegistry::addService( const serviceRegistrationPtr_t reg )
 }
 
 /** {@inheritDoc} */
-void ServiceRegistry::updateService( serviceRegistrationPtr_t existingReg, const serviceRegistrationPtr_t reg )
+bool ServiceRegistry::updateService( serviceRegistrationPtr_t existingReg, const serviceRegistrationPtr_t reg )
 {
     if( ( existingReg->getBrokerGuid() != reg->getBrokerGuid() ) &&
         ( reg->getTtlMins() < existingReg->getAdjustedTtlMins() ) )
@@ -297,7 +298,7 @@ void ServiceRegistry::updateService( serviceRegistrationPtr_t existingReg, const
                 " TTL: " << reg->getTtlMins() << " is less than local TTL: " <<
                 existingReg->getAdjustedTtlMins() << SL_DEBUG_END;
 
-        return;
+        return false;
     }
 
     // Check to see if the service is already registered and whether it is
@@ -330,6 +331,8 @@ void ServiceRegistry::updateService( serviceRegistrationPtr_t existingReg, const
         //Re-register the service
         addService( reg ); 
     }
+
+    return true;
 }
 
 /** {@inheritDoc} */
@@ -387,13 +390,14 @@ const std::vector<serviceRegistrationPtr_t> ServiceRegistry::getAllServices( con
 }
 
 /** {@inheritDoc} */
-serviceRegistrationPtr_t ServiceRegistry::getNextService( const string& topic, const char* targetServiceTenantGuid )
+serviceRegistrationPtr_t ServiceRegistry::getNextService(
+    const string& topic, const char* targetServiceTenantGuid, const serviceFilter_t& filter )
 {
     auto servicesByTopic = m_servicesByTopic.find( topic );
     if( servicesByTopic != m_servicesByTopic.end() )
     {
         // Next service for topic
-        return servicesByTopic->second->getNextService( targetServiceTenantGuid );
+        return servicesByTopic->second->getNextService( targetServiceTenantGuid, filter );
     }
 
     // Empty pointer
@@ -558,22 +562,23 @@ void ServiceRegistry::onCoreMaintenance( time_t time )
 }
 
 /** {@inheritDoc} */
-std::string ServiceRegistry::getRequestPrefixForEvent( const std::string& eventTopic ) const
+std::set<std::string> ServiceRegistry::getRequestPrefixesForEvent( const std::string& eventTopic ) const
 {
-    auto find = m_eventToRequestPrefix.find( eventTopic );
-    if( find != m_eventToRequestPrefix.end() )
+    auto find = m_eventToRequestPrefixes.find( eventTopic );
+    if( find != m_eventToRequestPrefixes.end() )
     {
         return find->second;
     }
 
-    return "";
+    return std::set<std::string>();
 }
 
 /** {@inheritDoc} */
 void ServiceRegistry::rebuildEventToRequestPrefixMap()
 {
     // Clear map
-    m_eventToRequestPrefix.clear();
+    m_eventToRequestPrefixes.clear();
+    m_eventToRequestPrefixesByClient.clear();
 
     // Walk currently registered service and add mapping
     for( auto serviceIter = m_servicesById.begin(); 
@@ -581,7 +586,7 @@ void ServiceRegistry::rebuildEventToRequestPrefixMap()
     {
         if( !BrokerSettings::isMultiTenantModeEnabled() || serviceIter->second->isOps() )
         {
-            addEventToRequestPrefix( serviceIter->second );
+            addEventToRequestPrefix( serviceIter->second, false );
         }
     }
 }
@@ -610,36 +615,61 @@ bool ServiceRegistry::isEventToRequestTopicAllowed( const std::string& eventTopi
 }
 
 /** {@inheritDoc} */
-void ServiceRegistry::addEventToRequestPrefix( const serviceRegistrationPtr_t& regPtr )
+void ServiceRegistry::addEventToRequestPrefix( const serviceRegistrationPtr_t& regPtr, bool warn )
 {
-    const unordered_map<std::string, std::string> md = regPtr->getMetaData();
+    const unordered_map<std::string, std::string>& md = regPtr->getMetaData();
 
     auto eventToRequestPrefix = md.find( EVENT_TO_REQUEST_PREFIX_PROP );
-    if( eventToRequestPrefix != md.end() )
+    if( eventToRequestPrefix == md.end() )
     {
-        size_t topicLen = strlen( EVENT_TO_REQUEST_TOPIC_PROP );
-        for( auto mdItr = md.begin(); mdItr != md.end(); ++mdItr ) 
+        return;
+    }
+
+    // The prefix becomes the start of the topic of the request, which must not be a wildcard
+    const std::string& prefix = eventToRequestPrefix->second;
+    const bool isPrefixValid = !prefix.empty() && prefix.find_first_of( "#+" ) == std::string::npos;
+
+    // The number of prefixes per client is limited
+    bool isPrefixAllowed = false;
+    if( isPrefixValid )
+    {
+        std::set<std::string>& clientPrefixes = m_eventToRequestPrefixesByClient[ regPtr->getClientGuid() ];
+        if( clientPrefixes.size() < EVENT_TO_REQUEST_MAX_PREFIXES_PER_CLIENT )
         {
-            if( strncmp( mdItr->first.c_str(), EVENT_TO_REQUEST_TOPIC_PROP, topicLen ) == 0 )
+            clientPrefixes.insert( prefix );
+        }
+        isPrefixAllowed = clientPrefixes.count( prefix ) > 0;
+    }
+
+    size_t added = 0;
+    size_t ignored = 0;
+    const size_t topicLen = strlen( EVENT_TO_REQUEST_TOPIC_PROP );
+    for( auto mdItr = md.begin(); mdItr != md.end(); ++mdItr )
+    {
+        if( strncmp( mdItr->first.c_str(), EVENT_TO_REQUEST_TOPIC_PROP, topicLen ) == 0 )
+        {
+            if( isPrefixAllowed && isEventToRequestTopicAllowed( mdItr->second ) )
             {
-                const std::string& eventTopic = mdItr->second;
-                if( !isEventToRequestTopicAllowed( eventTopic ) )
-                {
-                    SL_START << "Ignoring event to request topic of service " <<
-                        regPtr->getServiceGuid() << ": " << eventTopic << SL_WARN_END;
-                    continue;
-                }
-
-                // Add event to request prefix
-                m_eventToRequestPrefix[ eventTopic ] = eventToRequestPrefix->second;
-
-                if( SL_LOG.isDebugEnabled() )
-                    SL_START << "Added event to request: " <<  eventTopic <<
-                        " = " << eventToRequestPrefix->second <<
-                        ", mapSize: " << m_eventToRequestPrefix.size() << SL_DEBUG_END;
+                added++;
+                m_eventToRequestPrefixes[ mdItr->second ].insert( prefix );
+            }
+            else
+            {
+                ignored++;
             }
         }
     }
+
+    // The values are chosen by the client: log their number, not their content
+    if( warn && ignored > 0 && SL_LOG.isWarnEnabled() )
+    {
+        SL_START << "Ignoring " << ignored << " event to request topic(s) of a service of client "
+            << regPtr->getClientGuid() << " (invalid topic or prefix, or too many prefixes)" << SL_WARN_END;
+    }
+
+    if( added > 0 && SL_LOG.isDebugEnabled() )
+        SL_START << "Added " << added << " event to request topic(s) for prefix: " << prefix <<
+            ", mapSize: " << m_eventToRequestPrefixes.size() << SL_DEBUG_END;
 }
 
 /** {@inheritDoc} */

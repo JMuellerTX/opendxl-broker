@@ -181,7 +181,8 @@ void TopicServices::removeService( serviceRegistrationPtr_t reg )
 }
 
 /** {@inheritDoc} */
-serviceRegistrationPtr_t TopicServices::getNextService( const char* targetServiceTenantGuid )
+serviceRegistrationPtr_t TopicServices::getNextService(
+    const char* targetServiceTenantGuid, const serviceFilter_t& filter )
 {
     if( !m_servicesByZone.get() )
     {
@@ -192,7 +193,7 @@ serviceRegistrationPtr_t TopicServices::getNextService( const char* targetServic
     // Search for service by zone
     for( auto iter = m_servicesByZone->begin(); iter != m_servicesByZone->end(); iter++ )
     {
-        const serviceRegistrationPtr_t& service = (*iter)->getNextService( targetServiceTenantGuid );
+        const serviceRegistrationPtr_t& service = (*iter)->getNextService( targetServiceTenantGuid, filter );
         if( service.get() )
         {
             return service;

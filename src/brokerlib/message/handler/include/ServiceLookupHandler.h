@@ -7,6 +7,9 @@
 
 #include "core/include/CoreOnStoreMessageHandler.h"
 #include "serviceregistry/include/ServiceRegistration.h"
+#include "serviceregistry/include/ZoneServices.h"
+#include <set>
+#include <string>
 
 namespace dxl {
 namespace broker {
@@ -44,14 +47,16 @@ private:
      * Whether the specified service may receive the specified event as a request
      *
      * @param   service The service that would receive the request
-     * @param   mappedTopic The event topic (possibly a wildcard) the prefix was found for
+     * @param   mappedTopics The registered event topics (including wildcards) matching the event
      * @param   prefix The request prefix that was found for the event
      * @param   eventTopic The topic of the event
+     * @param   event The event
      * @return  Whether the service may receive the event as a request
      */
     bool isEventToRequestAllowed(
         const dxl::broker::service::serviceRegistrationPtr_t& service,
-        const std::string& mappedTopic, const std::string& prefix, const char* eventTopic ) const;
+        const std::set<std::string>& mappedTopics, const std::string& prefix, const char* eventTopic,
+        dxl::broker::message::DxlEvent* event ) const;
 
     /**
      * Handles the processing of a DXL event
@@ -76,11 +81,13 @@ private:
      *
      * @param   topic The topic to find the service for
      * @param   tenantGuid The tenant GUID to find the service for (Optional)
+     * @param   filter Additional condition the service must meet (Optional)
      * @return  The service to use for the specified topic
      */
     dxl::broker::service::serviceRegistrationPtr_t findServiceForTopic(
         const char* topic,
-        const char* tenantGuid = "" ) const;
+        const char* tenantGuid = "",
+        const dxl::broker::service::serviceFilter_t& filter = dxl::broker::service::serviceFilter_t() ) const;
 };
 
 } /* namespace handler */

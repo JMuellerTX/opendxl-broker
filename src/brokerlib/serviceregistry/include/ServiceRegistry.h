@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 
 namespace dxl {
 namespace broker {
@@ -26,14 +27,20 @@ typedef unordered_map<std::string,ServiceZoneList> serviceZonesByNode_t;
 /** The service zones by node pointer type */
 typedef std::shared_ptr<serviceZonesByNode_t> serviceZonesByNodePtr_t;
 
-/** The event to request topic mappings */
-typedef unordered_map<std::string,std::string> eventToRequestPrefix_t;
+/** Event to request prefixes the services asked for (by event topic, or by client) */
+typedef unordered_map<std::string,std::set<std::string> > eventToRequestPrefixes_t;
 
 /** The name of the event to request topic meta-data property */
 const char EVENT_TO_REQUEST_TOPIC_PROP[] = "eventToRequestTopic";
 
 /** The name of the event to request prefix meta-data property */
 const char EVENT_TO_REQUEST_PREFIX_PROP[] = "eventToRequestPrefix";
+
+/**
+ * The maximum number of event to request prefixes per client. An event is sent as a request once
+ * for each prefix, so this limits how often a client can multiply an event.
+ */
+const size_t EVENT_TO_REQUEST_MAX_PREFIXES_PER_CLIENT = 32;
 
 /**
  * Registry containing the different services that are available to service requests.
@@ -119,7 +126,8 @@ public:
      * @param   targetServiceTenantGuid The tenant GUID to find the service for
      * @return  The next service for processing a request on the specified topic
      */
-    serviceRegistrationPtr_t getNextService( const std::string& topic, const char* targetServiceTenantGuid = "" );
+    serviceRegistrationPtr_t getNextService( const std::string& topic, const char* targetServiceTenantGuid = "",
+        const serviceFilter_t& filter = serviceFilter_t() );
 
     /**
      * Returns the services that are the specified service type and, optionally, the specified tenant GUID
@@ -132,11 +140,12 @@ public:
         const std::string& serviceType, const char* tenantGuid = "" ) const;
     
     /**
-     * Returns the request prefix for the specified event topic
+     * Returns the request prefixes for the specified event topic
      *
-     * @return  The request prefix for the specified event topic
+     * @param   eventTopic The event topic (possibly a wildcard), exactly as a service registered it
+     * @return  The request prefixes for the specified event topic (empty if there are none)
      */
-    std::string getRequestPrefixForEvent( const std::string& eventTopic ) const;
+    std::set<std::string> getRequestPrefixesForEvent( const std::string& eventTopic ) const;
 
     /**
      * Returns whether services are registered that will accept requests via transforming
@@ -145,7 +154,7 @@ public:
      * @return  Whether services are registered that will accept requests via transforming
      *          events.
      */
-    bool isEventToRequestEnabled() const { return m_eventToRequestPrefix.size() > 0; }
+    bool isEventToRequestEnabled() const { return !m_eventToRequestPrefixes.empty(); }
     
     /**
      * Returns all services and, optionally, the specified tenant GUID
@@ -251,8 +260,9 @@ private:
      * Adds event to request mapping for the specified service
      *
      * @param   regPtr The registration
+     * @param   warn Whether to log a warning if parts of the mapping are ignored
      */
-    void addEventToRequestPrefix( const serviceRegistrationPtr_t& regPtr );
+    void addEventToRequestPrefix( const serviceRegistrationPtr_t& regPtr, bool warn );
     
     /**
      * Adds the specified service to the registry 
@@ -266,8 +276,9 @@ private:
      *
      * @param   existingReg The existing service registration
      * @param   reg The new service registration
+     * @return  Whether the new registration was accepted (false if it was ignored)
      */
-    void updateService( serviceRegistrationPtr_t existingReg, const serviceRegistrationPtr_t reg );
+    bool updateService( serviceRegistrationPtr_t existingReg, const serviceRegistrationPtr_t reg );
 
     /** Service registrations by service identifier */
     unordered_map<std::string, serviceRegistrationPtr_t> m_servicesById;
@@ -285,8 +296,10 @@ private:
     bool m_brokerConfigChanged;
     /** number of local services register*/
     unsigned int m_localSvcCounter;
-    /** The event to request prefix map */
-    eventToRequestPrefix_t m_eventToRequestPrefix;
+    /** The event to request prefixes map */
+    eventToRequestPrefixes_t m_eventToRequestPrefixes;
+    /** The event to request prefixes by client GUID */
+    eventToRequestPrefixes_t m_eventToRequestPrefixesByClient;
 };
 
 } /* namespace service */

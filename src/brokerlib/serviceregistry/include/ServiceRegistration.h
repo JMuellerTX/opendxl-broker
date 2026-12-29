@@ -179,7 +179,7 @@ public:
      *
      * @return  The meta-data
      */
-    const unordered_map<std::string, std::string> getMetaData() const { return m_metaData; }
+    const unordered_map<std::string, std::string>& getMetaData() const { return m_metaData; }
 
     /**
      * Sets the meta-data

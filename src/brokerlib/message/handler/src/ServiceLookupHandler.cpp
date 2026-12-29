@@ -60,13 +60,13 @@ bool ServiceLookupHandler::onStoreMessage(
 
 /** {@inheritDoc} */
 serviceRegistrationPtr_t ServiceLookupHandler::findServiceForTopic(
-    const char* topic, const char* targetServiceTenantGuid ) const
+    const char* topic, const char* targetServiceTenantGuid, const serviceFilter_t& filter ) const
 {
     // Get the service registry
     ServiceRegistry& serviceRegistry = ServiceRegistry::getInstance();
 
     // Lookup the service for the specified topic
-    serviceRegistrationPtr_t service = serviceRegistry.getNextService( topic, targetServiceTenantGuid );
+    serviceRegistrationPtr_t service = serviceRegistry.getNextService( topic, targetServiceTenantGuid, filter );
 
     //
     // TODO: If no services are registered with wildcards, we can eliminate the following
@@ -80,7 +80,7 @@ serviceRegistrationPtr_t ServiceLookupHandler::findServiceForTopic(
         char* wcTopic = CoreUtil::iterateWildcardBegin( topic );
         while( CoreUtil::iterateWildcardNext( wcTopic ) )
         {
-            service = serviceRegistry.getNextService( wcTopic, targetServiceTenantGuid );
+            service = serviceRegistry.getNextService( wcTopic, targetServiceTenantGuid, filter );
             if( service.get() )
             {
                 // Found a service, stop looking
@@ -156,12 +156,19 @@ bool ServiceLookupHandler::handleRequest( const CoreMessageContext* context, Dxl
 
 /** {@inheritDoc} */
 bool ServiceLookupHandler::isEventToRequestAllowed(
-    const serviceRegistrationPtr_t& service, const std::string& mappedTopic,
-    const std::string& prefix, const char* eventTopic ) const
+    const serviceRegistrationPtr_t& service, const std::set<std::string>& mappedTopics,
+    const std::string& prefix, const char* eventTopic, DxlEvent* dxlEvent ) const
 {
+    // In multi-tenant mode only services of the operator can ask for a transformation
+    const bool isMultiTenant = BrokerSettings::isMultiTenantModeEnabled();
+    if( isMultiTenant && !service->isOps() )
+    {
+        return false;
+    }
+
     // The service receiving the request must have asked for this very transformation itself.
     // Otherwise a client could direct events at the service of someone else.
-    const unordered_map<std::string, std::string> metaData = service->getMetaData();
+    const unordered_map<std::string, std::string>& metaData = service->getMetaData();
     auto servicePrefix = metaData.find( EVENT_TO_REQUEST_PREFIX_PROP );
     if( servicePrefix == metaData.end() || servicePrefix->second != prefix )
     {
@@ -169,12 +176,33 @@ bool ServiceLookupHandler::isEventToRequestAllowed(
     }
 
     bool hasTopic = false;
+    const size_t topicPropLen = strlen( EVENT_TO_REQUEST_TOPIC_PROP );
     for( auto iter = metaData.begin(); !hasTopic && iter != metaData.end(); ++iter )
     {
-        hasTopic = iter->second == mappedTopic &&
-            !strncmp( iter->first.c_str(), EVENT_TO_REQUEST_TOPIC_PROP, strlen( EVENT_TO_REQUEST_TOPIC_PROP ) );
+        hasTopic = !strncmp( iter->first.c_str(), EVENT_TO_REQUEST_TOPIC_PROP, topicPropLen ) &&
+            mappedTopics.count( iter->second ) > 0;
     }
     if( !hasTopic )
+    {
+        return false;
+    }
+
+    // An event sent to specific brokers, clients or tenants must not reach anyone else
+    // (see MessageRoutingHandler)
+    const unordered_set<std::string>* brokerGuids = dxlEvent->getDestinationBrokerGuids();
+    if( brokerGuids && !brokerGuids->count( service->getBrokerGuid() ) )
+    {
+        return false;
+    }
+    const unordered_set<std::string>* clientGuids = dxlEvent->getDestinationClientGuids();
+    if( clientGuids && !clientGuids->count( service->getClientGuid() ) &&
+        !clientGuids->count( service->getClientInstanceGuid() ) )
+    {
+        return false;
+    }
+    const unordered_set<std::string>* tenantGuids =
+        isMultiTenant ? dxlEvent->getDestinationTenantGuids() : NULL;
+    if( tenantGuids && !tenantGuids->count( service->getClientTenantGuid() ) )
     {
         return false;
     }
@@ -190,50 +218,57 @@ bool ServiceLookupHandler::isEventToRequestAllowed(
 /** {@inheritDoc} */
 bool ServiceLookupHandler::handleEvent( CoreMessageContext* context, DxlEvent* dxlEvent ) const
 {
+    const char* eventTopic = context->getTopic();
+
     // Broker events are never transformed, not even if they match a wildcard ("/mcafee/#")
-    if( !strncmp( context->getTopic(), DXL_BROKER_EVENT_PREFIX, DXL_BROKER_EVENT_PREFIX_LEN ) )
+    if( !strncmp( eventTopic, DXL_BROKER_EVENT_PREFIX, DXL_BROKER_EVENT_PREFIX_LEN ) )
     {
         return true;
     }
 
-    // Get the service registry
+    // Collect the prefixes for the event: those of its topic and those of the wildcards matching it
     ServiceRegistry& serviceRegistry = ServiceRegistry::getInstance();
-
-    // Attempt to find prefix for the event
-    std::string mappedTopic = context->getTopic();
-    std::string prefix = serviceRegistry.getRequestPrefixForEvent( mappedTopic );
-    if( prefix.empty() )
+    std::set<std::string> mappedTopics;
+    std::set<std::string> prefixes = serviceRegistry.getRequestPrefixesForEvent( eventTopic );
+    if( !prefixes.empty() )
     {
-        char* wcTopic = CoreUtil::iterateWildcardBegin( context->getTopic() );
-        while( CoreUtil::iterateWildcardNext( wcTopic ) )
-        {
-            prefix = serviceRegistry.getRequestPrefixForEvent( wcTopic );
-            if( !prefix.empty() )
-            {
-                // Found a prefix, stop looking
-                mappedTopic = wcTopic;
-                break;
-            }
-        }
-        CoreUtil::iterateWildcardEnd( wcTopic );
+        mappedTopics.insert( eventTopic );
     }
-
-    // If we found a prefix, attempt to find a service
-    if( !prefix.empty() )
+    char* wcTopic = CoreUtil::iterateWildcardBegin( eventTopic );
+    while( CoreUtil::iterateWildcardNext( wcTopic ) )
     {
-        const char* clientTenantGuid = dxlEvent->getSourceTenantGuid();
-        std::string requestTopic = prefix + context->getTopic();
-
-        serviceRegistrationPtr_t service = findServiceForTopic( requestTopic.c_str(), clientTenantGuid );
-
-        if( service.get() && !isEventToRequestAllowed( service, mappedTopic, prefix, context->getTopic() ) )
+        const std::set<std::string> wcPrefixes = serviceRegistry.getRequestPrefixesForEvent( wcTopic );
+        if( !wcPrefixes.empty() )
         {
-            if( SL_LOG.isInfoEnabled() )
-                SL_START << "Not transforming event into a request, service " <<
-                    service->getServiceGuid() << " did not ask for it or is not authorized (" <<
-                    context->getTopic() << ")" << SL_INFO_END;
+            mappedTopics.insert( wcTopic );
+            prefixes.insert( wcPrefixes.begin(), wcPrefixes.end() );
         }
-        else if( service.get() )
+    }
+    CoreUtil::iterateWildcardEnd( wcTopic );
+
+    // One request per prefix, so that a registration cannot take the events away from the services
+    // registered with another prefix
+    for( auto prefix = prefixes.begin(); prefix != prefixes.end(); ++prefix )
+    {
+        const std::string requestTopic = *prefix + eventTopic;
+
+        // The broker itself sends the request. Never let a client use that to invoke the services
+        // of the broker, or to send to the topics reserved for the broker and for client responses.
+        if( !strncmp( requestTopic.c_str(), DXL_BROKER_REQUEST_PREFIX, DXL_BROKER_REQUEST_PREFIX_LEN ) ||
+            !strncmp( requestTopic.c_str(), DXL_BROKER_EVENT_PREFIX, DXL_BROKER_EVENT_PREFIX_LEN ) ||
+            !strncmp( requestTopic.c_str(), DXL_CLIENT_PREFIX, DXL_CLIENT_PREFIX_LEN ) )
+        {
+            continue;
+        }
+
+        serviceRegistrationPtr_t service = findServiceForTopic(
+            requestTopic.c_str(), dxlEvent->getSourceTenantGuid(),
+            [&]( const serviceRegistrationPtr_t& candidate )
+            {
+                return isEventToRequestAllowed( candidate, mappedTopics, *prefix, eventTopic, dxlEvent );
+            } );
+
+        if( service.get() )
         {
             // Create the response topic for the invoking client
             string responseTopic( DXL_CLIENT_PREFIX );
@@ -257,6 +292,10 @@ bool ServiceLookupHandler::handleEvent( CoreMessageContext* context, DxlEvent* d
 
             // Send the request
             DxlMessageService::getInstance().sendMessage( requestTopic.c_str(), *(request.get()) );
+        }
+        else if( SL_LOG.isDebugEnabled() )
+        {
+            SL_START << "No service may receive the event as a request: " << requestTopic << SL_DEBUG_END;
         }
     }
 

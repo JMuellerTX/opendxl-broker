@@ -79,9 +79,11 @@ public:
      * Returns the next service for processing a request
      *
      * @param   targetServiceTenantGuid The tenant GUID to find the service for
+     * @param   filter Additional condition the service must meet (optional)
      * @return  The next service for processing a request
      */
-    serviceRegistrationPtr_t getNextService( const char* targetServiceTenantGuid = "" );
+    serviceRegistrationPtr_t getNextService( const char* targetServiceTenantGuid = "",
+        const serviceFilter_t& filter = serviceFilter_t() );
 
 private:
     /** The topic */
