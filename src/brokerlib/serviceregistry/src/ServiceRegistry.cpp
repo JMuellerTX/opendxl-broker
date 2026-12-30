@@ -13,6 +13,8 @@
 #include "message/payload/include/ServiceRegistryUnregisterEventPayload.h"
 #include "serviceregistry/include/ServiceRegistry.h"
 #include "metrics/include/TenantMetricsService.h"
+#include "dxlcommon.h"
+#include "LogLimiter.h"
 
 #include <cstring>
 
@@ -104,12 +106,39 @@ void ServiceRegistry::decLocalSvc( serviceRegistrationPtr_t reg )
     return m_localSvcCounter;
 }
 
+/**
+ * Returns whether the topic of a registration is within the limits. The brokers use topics as C
+ * strings, so what is checked must not end at a NUL.
+ *
+ * @param   topic The topic
+ * @return  Whether the topic is within the limits
+ */
+static bool isTopicValid( const std::string& topic )
+{
+    return topic.find( '\0' ) == std::string::npos && dxl_is_topic_size_valid( topic.c_str() );
+}
+
 /** {@inheritDoc} */
 void ServiceRegistry::registerService( serviceRegistrationPtr_t reg )
 {    
     if( reg->getServiceGuid().empty() )
     {
         throw runtime_error( "Empty service GUID" );
+    }
+
+    // A request cannot have a topic that is too large, and each channel is compared to those
+    const unordered_set<string> channels = reg->getRequestChannels();
+    if( channels.size() > MAX_REQUEST_CHANNELS_PER_SERVICE )
+    {
+        throw runtime_error( "Service registration has too many request channels" );
+    }
+    for( auto iter = channels.begin(); iter != channels.end(); ++iter )
+    {
+        if( !isTopicValid( *iter ) )
+        {
+            throw runtime_error( "Service registration has a request channel that is too long, "
+                "has too many levels or contains a NUL character" );
+        }
     }
 
     serviceRegistrationPtr_t existingReg = findService( reg->getServiceGuid() );
@@ -133,9 +162,11 @@ void ServiceRegistry::registerService( serviceRegistrationPtr_t reg )
         else 
         {    
             // The client GUIDs do not match the registered service, reject the registration
-            if( SL_LOG.isInfoEnabled() )
+            static common::LogLimiter limiter(
+                common::LogLimiter::LEVEL_INFO, "service updates with client-related GUIDs that do not match" );
+            if( limiter.hit() > 0 && SL_LOG.isInfoEnabled() )
                 SL_START << "The service could not be updated, its client-related GUIDS do not match: "
-                    << " serviceGuid=" << reg->getServiceGuid() 
+                    << " serviceGuid=" << common::toLogText( reg->getServiceGuid().c_str() )
                     << ", clientGuid=" << existingReg->getClientGuid() << ":" << reg->getClientGuid()
                     << ", clientTenantGuid=" << existingReg->getClientTenantGuid() << ":" << reg->getClientTenantGuid()                    
                     <<  SL_INFO_END;            
@@ -179,7 +210,7 @@ void ServiceRegistry::unregisterService(
 }
 
 /** {@inheritDoc} */
-void ServiceRegistry::doUnregisterService( serviceRegistrationPtr_t reg, bool fireEvent )
+void ServiceRegistry::doUnregisterService( serviceRegistrationPtr_t reg, bool fireEvent, bool rebuildPrefixes )
 {
     // Service is found and the client and client tenant guids match
     if( reg.get() )
@@ -222,7 +253,7 @@ void ServiceRegistry::doUnregisterService( serviceRegistrationPtr_t reg, bool fi
             TenantMetricsService::getInstance().updateTenantServiceCount( reg->getClientTenantGuid().c_str(), -1 );
         }
 
-        if( !BrokerSettings::isMultiTenantModeEnabled() || reg->isOps() )
+        if( rebuildPrefixes && ( !BrokerSettings::isMultiTenantModeEnabled() || reg->isOps() ) )
         {
             // Reset event to to request map if applicable
             unordered_map<std::string, std::string> md = reg->getMetaData();
@@ -327,9 +358,17 @@ bool ServiceRegistry::updateService( serviceRegistrationPtr_t existingReg, const
         // Do not fire an event, as we will be sending another registration
         // event. We do not need to validate the service-related guids since
         // that validation has already occurred prior to this method being called.
-        unregisterService( reg->getServiceGuid(), false );
+        doUnregisterService( existingReg, false, false );
         //Re-register the service
-        addService( reg ); 
+        addService( reg );
+
+        // Not before the service is registered again. Otherwise it would lose its event to request
+        // prefix to another one of a client that has too many.
+        if( ( !BrokerSettings::isMultiTenantModeEnabled() || existingReg->isOps() ) &&
+            existingReg->getMetaData().count( EVENT_TO_REQUEST_PREFIX_PROP ) > 0 )
+        {
+            rebuildEventToRequestPrefixMap();
+        }
     }
 
     return true;
@@ -483,7 +522,7 @@ void ServiceRegistry::checkServiceTtls()
 
             if( SL_LOG.isInfoEnabled() )
                 SL_START << "Service TTL expired, unregistering: " 
-                    << serviceGuid << SL_INFO_END;
+                    << common::toLogText( serviceGuid.c_str() ) << SL_INFO_END;
 
             unregisterService( serviceGuid );
         }
@@ -578,15 +617,31 @@ void ServiceRegistry::rebuildEventToRequestPrefixMap()
 {
     // Clear map
     m_eventToRequestPrefixes.clear();
-    m_eventToRequestPrefixesByClient.clear();
+    eventToRequestPrefixes_t acceptedByClient;
+    acceptedByClient.swap( m_eventToRequestPrefixesByClient );
 
-    // Walk currently registered service and add mapping
-    for( auto serviceIter = m_servicesById.begin(); 
-            serviceIter != m_servicesById.end(); serviceIter++ )
+    // Walk currently registered service and add mapping. The services whose prefix has been accepted
+    // so far come first: the order of the services is arbitrary, so another selection would remain
+    // of the prefixes of a client that has too many.
+    for( int accepted = 1; accepted >= 0; accepted-- )
     {
-        if( !BrokerSettings::isMultiTenantModeEnabled() || serviceIter->second->isOps() )
+        for( auto serviceIter = m_servicesById.begin();
+                serviceIter != m_servicesById.end(); serviceIter++ )
         {
-            addEventToRequestPrefix( serviceIter->second, false );
+            const serviceRegistrationPtr_t& reg = serviceIter->second;
+            if( BrokerSettings::isMultiTenantModeEnabled() && !reg->isOps() )
+            {
+                continue;
+            }
+
+            auto prefix = reg->getMetaData().find( EVENT_TO_REQUEST_PREFIX_PROP );
+            auto client = acceptedByClient.find( reg->getClientGuid() );
+            const bool isAccepted = prefix != reg->getMetaData().end() &&
+                client != acceptedByClient.end() && client->second.count( prefix->second ) > 0;
+            if( isAccepted == ( accepted == 1 ) )
+            {
+                addEventToRequestPrefix( reg, false );
+            }
         }
     }
 }
@@ -625,11 +680,13 @@ void ServiceRegistry::addEventToRequestPrefix( const serviceRegistrationPtr_t& r
         return;
     }
 
-    // The prefix becomes the start of the topic of the request, which must not be a wildcard
+    // The prefix becomes the start of the topic of the request, which must not be a wildcard and is
+    // limited in length and levels
     const std::string& prefix = eventToRequestPrefix->second;
-    const bool isPrefixValid = !prefix.empty() && prefix.find_first_of( "#+" ) == std::string::npos;
+    const bool isPrefixValid = !prefix.empty() && isTopicValid( prefix ) &&
+        prefix.find_first_of( "#+" ) == std::string::npos;
 
-    // The number of prefixes per client is limited
+    // The number of prefixes per client (all connections with the same certificate) is limited
     bool isPrefixAllowed = false;
     if( isPrefixValid )
     {
@@ -648,7 +705,8 @@ void ServiceRegistry::addEventToRequestPrefix( const serviceRegistrationPtr_t& r
     {
         if( strncmp( mdItr->first.c_str(), EVENT_TO_REQUEST_TOPIC_PROP, topicLen ) == 0 )
         {
-            if( isPrefixAllowed && isEventToRequestTopicAllowed( mdItr->second ) )
+            if( isPrefixAllowed && isEventToRequestTopicAllowed( mdItr->second ) &&
+                isTopicValid( prefix + mdItr->second ) )
             {
                 added++;
                 m_eventToRequestPrefixes[ mdItr->second ].insert( prefix );
@@ -664,7 +722,9 @@ void ServiceRegistry::addEventToRequestPrefix( const serviceRegistrationPtr_t& r
     if( warn && ignored > 0 && SL_LOG.isWarnEnabled() )
     {
         SL_START << "Ignoring " << ignored << " event to request topic(s) of a service of client "
-            << regPtr->getClientGuid() << " (invalid topic or prefix, or too many prefixes)" << SL_WARN_END;
+            << regPtr->getClientGuid() << " (invalid or too long topic or prefix, or more than "
+            << EVENT_TO_REQUEST_MAX_PREFIXES_PER_CLIENT << " prefixes over all connections of this client)"
+            << SL_WARN_END;
     }
 
     if( added > 0 && SL_LOG.isDebugEnabled() )

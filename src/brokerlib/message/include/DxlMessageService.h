@@ -69,6 +69,11 @@ public:
     /**
      * Creates a DXL error response message
      *
+     * With the error code FABRICSERVICEUNAVAILABLE it does not contain the service identifier of the
+     * request: other brokers that see such a response remove the service from their registry if it is
+     * registered at this broker, and the identifier may have been chosen by the client (see
+     * sendServiceNotFoundErrorMessage).
+     *
      * @param   request The request to respond to
      * @param   errorCode The error code
      * @param   errorMessage The error message
@@ -127,8 +132,11 @@ public:
      * Sends a service not found error message in response to a request
      * 
      * @param   request The request that was unable to find the service
+     * @param   isServiceUnknown Whether this broker does not know the service of the request (any
+     *          more). Only then the message contains the identifier of the service: other brokers
+     *          that see it remove the service if it is still registered there as one of this broker.
      */
-    void sendServiceNotFoundErrorMessage( const DxlRequest* request ) const;
+    void sendServiceNotFoundErrorMessage( const DxlRequest* request, bool isServiceUnknown ) const;
 
     /**
      * Sends a service overloaded error message in response to a request

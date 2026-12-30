@@ -5,6 +5,7 @@
 #include "include/BrokerSettings.h"
 #include "cert/include/ManagedCerts.h"
 #include "serviceregistry/include/ServiceRegistration.h"
+#include "topicauthorization/include/topicauthorizationservice.h"
 
 using namespace std;
 using namespace dxl::broker::cert;
@@ -155,7 +156,7 @@ bool ServiceRegistration::isExpired() const
     time_t current;
     time( &current );
     return difftime( current, m_regTime ) > 
-        ( ( m_ttlMins + BrokerSettings::getTtlGracePeriodMins() ) * 60 );
+        ( ( (double)m_ttlMins + BrokerSettings::getTtlGracePeriodMins() ) * 60 );
 }
 
 /** {@inheritDoc} */
@@ -177,10 +178,10 @@ uint32_t ServiceRegistration::getAdjustedTtlMins() const
 uint32_t ServiceRegistration::getAdjustedTtlMins( time_t time ) const
 {
     double diff = difftime( time, m_regTime );
-    int32_t minDiff = (int32_t)( ( diff + 30 ) / 60 );
-    int32_t ttlDiff = m_ttlMins - minDiff;
+    int64_t minDiff = (int64_t)( ( diff + 30 ) / 60 );
+    int64_t ttlDiff = (int64_t)m_ttlMins - minDiff;
 
-    return ttlDiff > 0 ? ttlDiff : 0;
+    return ttlDiff > 0 ? (uint32_t)ttlDiff : 0;
 }
 
 
@@ -214,6 +215,34 @@ bool ServiceRegistration::isServiceAvailable( const char* tenantGuid ) const
         // Case 3: clientTenantGuid (that registered service) is the same of the requested one
         return  m_clientTenantGuid == tenantGuid;
     }
+}
+
+/** {@inheritDoc} */
+bool ServiceRegistration::hasRequestChannelFor( const std::string& topic ) const
+{
+    for( auto iter = m_requestChannels.begin(); iter != m_requestChannels.end(); ++iter )
+    {
+        // Either the topic itself, or a wildcard ("#" as the last level). As with subscriptions, "#"
+        // alone does not match topics starting with "$".
+        const std::string& channel = *iter;
+        const size_t length = channel.length();
+        if( channel == topic ||
+            ( length > 0 && channel[length - 1] == '#' && ( length == 1 ? topic.compare( 0, 1, "$" ) != 0 : channel[length - 2] == '/' ) &&
+                topic.compare( 0, length - 1, channel, 0, length - 1 ) == 0 ) )
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** {@inheritDoc} */
+bool ServiceRegistration::isAuthorizedToReceive( const std::string& topic ) const
+{
+    const std::shared_ptr<TopicAuthorizationService> authService = TopicAuthorizationService::Instance();
+    return m_managedClient ?
+        authService->isAuthorizedToSubscribe( m_clientGuid, topic ) :
+        authService->isAuthorizedToSubscribe( m_certsUthash, topic );
 }
 
 /** {@inheritDoc} */

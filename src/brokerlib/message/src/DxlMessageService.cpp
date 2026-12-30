@@ -9,8 +9,12 @@
 #include "message/include/messageinterface.h"
 #include "include/brokerlib.h"
 #include "include/BrokerSettings.h"
+#include "include/SimpleLog.h"
 #include "message/include/dxl_error_message.h"
+#include "dxlcommon.h"
+#include "LogLimiter.h"
 
+#include <cstring>
 #include <sstream>
 #include <stdexcept>
 
@@ -84,6 +88,11 @@ const shared_ptr<DxlErrorResponse> DxlMessageService::createErrorResponse(
         throw runtime_error( "Error creating error response message" );
     }
     shared_ptr<DxlErrorResponse> res( new DxlErrorResponse( request, msg ) );
+    if( (uint32_t)errorCode == FABRICSERVICEUNAVAILABLE )
+    {
+        // Would remove a service of this broker from the registry of the other brokers
+        res->setDestinationServiceId( "" );
+    }
     res->setSourceBrokerGuid( BrokerSettings::getGuid() );
     res->setSourceTenantGuid( BrokerSettings::getTenantGuid( false ) );
     return res;
@@ -156,6 +165,20 @@ void DxlMessageService::sendMessage( const char* channel, DxlMessage& message ) 
         throw runtime_error( "Core interface has not been set" );
     }
 
+    // The channel may come from a message (reply-to topic), where MQTT does not limit its length
+    if( !dxl_is_topic_size_valid( channel ) )
+    {
+        static dxl::broker::common::LogLimiter limiter(
+            dxl::broker::common::LogLimiter::LEVEL_WARN, "messages of the broker with an invalid topic" );
+        const unsigned long count = limiter.hit();
+        if( count > 0 && SL_LOG.isWarnEnabled() )
+        {
+            SL_START << "Dropped " << count << " message(s) of the broker with a topic too long for MQTT, "
+                << "or with too many levels" << SL_WARN_END;
+        }
+        return;
+    }
+
     unsigned char* bytes;
     size_t size;
     toBytes( message, &bytes, &size );    
@@ -164,7 +187,7 @@ void DxlMessageService::sendMessage( const char* channel, DxlMessage& message ) 
 }
 
 /** {@inheritDoc} */
-void DxlMessageService::sendServiceNotFoundErrorMessage( const DxlRequest* request ) const
+void DxlMessageService::sendServiceNotFoundErrorMessage( const DxlRequest* request, bool isServiceUnknown ) const
 {    
     int isFabricError;
     const shared_ptr<DxlErrorResponse> errorResponse =
@@ -172,7 +195,12 @@ void DxlMessageService::sendServiceNotFoundErrorMessage( const DxlRequest* reque
             request, 
             FABRICSERVICEUNAVAILABLE,
             getMessage( FABRICSERVICEUNAVAILABLE, &isFabricError )
-        );    
+        );
+    const char* serviceId = request->getDestinationServiceId();
+    if( isServiceUnknown && serviceId )
+    {
+        errorResponse->setDestinationServiceId( serviceId );
+    }    
     
     // Send the error message
     sendMessage( request->getReplyToTopic(), *errorResponse );

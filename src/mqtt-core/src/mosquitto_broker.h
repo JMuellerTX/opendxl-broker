@@ -484,6 +484,7 @@ void mosquitto_ws_do_maintenance();
  * SSL functions
  * ============================================================ */
 int mosquitto_process_client_certificate(X509_STORE_CTX *ctx, struct mosquitto *context);
+void mosquitto_disable_session_tickets(SSL_CTX *ctx);
 
 
 /* ============================================================

@@ -2,77 +2,30 @@
  * Copyright (c) 2018 McAfee, LLC - All Rights Reserved.
  *****************************************************************************/
 
-#include <cstdlib>
 #include <cstring>
 #include "core/include/CoreUtil.h"
 
 using namespace dxl::broker::core;
 
 /** {@inheritDoc} */
-char* CoreUtil::iterateWildcardBegin( const char* topic )
+bool WildcardIterator::next()
 {
-    if( !topic )
-    {
-        return NULL;
-    }
-
-    int length = (int)strlen( topic ) + 2;
-    char* retval = (char*)malloc( length ); 
-    if( retval )
-    {
-        strcpy( retval, topic );
-    }
-    return retval;
-}
-
-/** {@inheritDoc} */
-bool CoreUtil::iterateWildcardNext( char* modifiedTopic )
-{
-    if( !modifiedTopic )
-    {
-        return false;    
-    }
-
-    int length = (int)strlen( modifiedTopic );
-    
-    if( length == 1 && modifiedTopic[0] == '#' )
+    size_t length = m_wildcard.length();
+    if( length == 1 && m_wildcard[0] == '#' )
     {
         return false;
     }
 
-    int poundPos = 0;
-    int searchPos = length - 1;    
-
-    if( length >= 2 &&
-        modifiedTopic[searchPos] == '#' &&
-        modifiedTopic[searchPos-1] == '/' )
+    // Do not find the wildcard itself again
+    if( length >= 2 && m_wildcard[length - 1] == '#' && m_wildcard[length - 2] == '/' )
     {
-        searchPos -= 2;
-    }    
-
-    while( searchPos >= 0 )
-    {
-        if( modifiedTopic[searchPos] == '/' )
-        {
-            poundPos = searchPos+1;
-            break;
-        }
-        searchPos--;
+        length -= 2;
     }
 
-    modifiedTopic[poundPos] = '#';
-    modifiedTopic[poundPos+1] = '\0';
-
+    const size_t slashPos = ( length > 0 ? m_wildcard.rfind( '/', length - 1 ) : std::string::npos );
+    m_wildcard.resize( slashPos == std::string::npos ? 0 : slashPos + 1 );
+    m_wildcard += '#';
     return true;
-}
-
-/** {@inheritDoc} */
-void CoreUtil::iterateWildcardEnd( char *modifiedTopic )
-{
-    if( modifiedTopic )
-    {
-        free( modifiedTopic );        
-    }
 }
 
 /** {@inheritDoc} */

@@ -225,11 +225,17 @@ int _mosquitto_send_real_publish(struct mosquitto *mosq, uint16_t mid, const cha
     struct _mosquitto_packet *packet = NULL;
     int packetlen;
     int rc;
+    size_t topiclen;
 
     assert(mosq);
     assert(topic);
 
-    packetlen = (int)(2+strlen(topic) + payloadlen);
+    /* The length of the topic is sent as a 16 bit value. With a longer topic the packet would be
+     * larger than what is written to it, and the rest would be whatever is in the memory. */
+    topiclen = strlen(topic);
+    if(topiclen > MQTT_MAX_TOPIC_LEN) return MOSQ_ERR_PAYLOAD_SIZE;
+
+    packetlen = (int)(2+topiclen + payloadlen);
     if(qos > 0) packetlen += 2; /* For message id */
     packet = (_mosquitto_packet *)_mosquitto_calloc(1, sizeof(struct _mosquitto_packet));
     if(!packet) return MOSQ_ERR_NOMEM;
@@ -244,7 +250,7 @@ int _mosquitto_send_real_publish(struct mosquitto *mosq, uint16_t mid, const cha
         return rc;
     }
     /* Variable header (topic string) */
-    _mosquitto_write_string(packet, topic, (uint16_t)strlen(topic));
+    _mosquitto_write_string(packet, topic, (uint16_t)topiclen);
     if(qos > 0){
         _mosquitto_write_uint16(packet, mid);
     }

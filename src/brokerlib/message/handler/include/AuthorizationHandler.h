@@ -29,6 +29,19 @@ public:
     /** Destructor */
     virtual ~AuthorizationHandler() {}
 
+    /**
+     * Whether the source of a message is authorized to send to the specified topic
+     *
+     * @param   canonicalSourceId The canonical identifier associated with the source
+     * @param   isBridge Whether the source is a bridge
+     * @param   contextFlags The context-specific flags of the source
+     * @param   topic The topic
+     * @param   certHashes The certificate hashes associated with the source
+     * @return  Whether the source is authorized to send to the topic
+     */
+    bool isAuthorizedToSend( const char* canonicalSourceId, bool isBridge, uint8_t contextFlags,
+        const char* topic, struct cert_hashes *certHashes ) const;
+
     /** {@inheritDoc} */
     bool onPublishMessage( const char* sourceId, const char* canonicalSourceId, bool isBridge,
         uint8_t contextFlags, const char* topic, struct cert_hashes *certHashes ) const;

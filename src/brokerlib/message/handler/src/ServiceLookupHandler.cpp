@@ -8,10 +8,12 @@
 #include "serviceregistry/include/ServiceRegistry.h"
 #include "message/include/DxlMessageConstants.h"
 #include "message/include/DxlMessageService.h"
+#include "message/handler/include/AuthorizationHandler.h"
 #include "message/handler/include/ServiceLookupHandler.h"
 #include "core/include/CoreUtil.h"
 #include "message/include/dxl_error_message.h"
-#include "topicauthorization/include/topicauthorizationservice.h"
+#include "dxlcommon.h"
+#include "LogLimiter.h"
 #include <cstring>
 
 using namespace std;
@@ -24,7 +26,7 @@ using namespace dxl::broker::service;
 
 /** {@inheritDoc} */
 bool ServiceLookupHandler::onStoreMessage(
-    CoreMessageContext* context, struct cert_hashes* /*certHashes*/ ) const
+    CoreMessageContext* context, struct cert_hashes* certHashes ) const
 {
     if( SL_LOG.isDebugEnabled() )
     {
@@ -47,7 +49,7 @@ bool ServiceLookupHandler::onStoreMessage(
             // If a service is registered that supports the transformation of an event into
             // a request, and this is the first broker visited, attempt to invoke the
             // service method (transform event, find service, invoke).
-            return handleEvent( context, context->getDxlEvent() );
+            return handleEvent( context, context->getDxlEvent(), certHashes );
         }
         else if( dxlMessage->isErrorMessage() )
         {
@@ -77,17 +79,16 @@ serviceRegistrationPtr_t ServiceLookupHandler::findServiceForTopic(
     if( !service.get() )
     {
         // Attempt to find service based on wildcards (# at the end)
-        char* wcTopic = CoreUtil::iterateWildcardBegin( topic );
-        while( CoreUtil::iterateWildcardNext( wcTopic ) )
+        WildcardIterator wildcard( topic );
+        while( wildcard.next() )
         {
-            service = serviceRegistry.getNextService( wcTopic, targetServiceTenantGuid, filter );
+            service = serviceRegistry.getNextService( wildcard.get(), targetServiceTenantGuid, filter );
             if( service.get() )
             {
                 // Found a service, stop looking
                 break;
             }
         }
-        CoreUtil::iterateWildcardEnd( wcTopic );
     }
     
     return service;
@@ -101,8 +102,9 @@ bool ServiceLookupHandler::handleRequest( const CoreMessageContext* context, Dxl
     // Determine whether the request has a service identifier
     bool hasServiceId = ( serviceId && ( strlen( serviceId ) > 0 ) );
             
-    // Determine if the request has routing information
-    bool hasRoutingInformation = hasServiceId &&
+    // Determine if the request has routing information. It is set by the first broker, a client must
+    // not be able to name a service and at the same time route the request to somewhere else.
+    bool hasRoutingInformation = context->isSourceBridge() && hasServiceId &&
         dxlRequest->getDestinationClientGuids() &&
         dxlRequest->getDestinationBrokerGuids();
     
@@ -117,18 +119,6 @@ bool ServiceLookupHandler::handleRequest( const CoreMessageContext* context, Dxl
               // A service identifier was specified, but the routing information has not been 
             // set. Lookup the service taking into account the tenant GUID.
             service = ServiceRegistry::getInstance().findService( serviceId, clientTenantGuid );
-            if( !service.get() )
-            {
-                if( BrokerSettings::isMultiTenantModeEnabled() )
-                {
-                    // This is a bit of a hack. In multi-tenant mode, it is possible that you
-                    // could have the ability to invoke a service, but specify a service 
-                    // identifier that is associated with another tenant. If this occurs, 
-                    // the service would be unregistered. Clearing the service identifier when
-                    // specified explicitly will prevent this from happening.
-                    dxlRequest->setDestinationServiceId( "" );
-                }
-            }
         }
         else
         {
@@ -145,8 +135,10 @@ bool ServiceLookupHandler::handleRequest( const CoreMessageContext* context, Dxl
         }
         else
         {
-            // Send service not found error message
-            DxlMessageService::getInstance().sendServiceNotFoundErrorMessage( dxlRequest );
+            // Send service not found error message. In multi-tenant mode it must not reveal whether
+            // the service exists for another tenant.
+            DxlMessageService::getInstance().sendServiceNotFoundErrorMessage( dxlRequest,
+                hasServiceId && !BrokerSettings::isMultiTenantModeEnabled() );
             return false;
         }
     }
@@ -157,7 +149,7 @@ bool ServiceLookupHandler::handleRequest( const CoreMessageContext* context, Dxl
 /** {@inheritDoc} */
 bool ServiceLookupHandler::isEventToRequestAllowed(
     const serviceRegistrationPtr_t& service, const std::set<std::string>& mappedTopics,
-    const std::string& prefix, const char* eventTopic, DxlEvent* dxlEvent ) const
+    const std::string& prefix, const char* eventTopic, const char* requestTopic, DxlEvent* dxlEvent ) const
 {
     // In multi-tenant mode only services of the operator can ask for a transformation
     const bool isMultiTenant = BrokerSettings::isMultiTenantModeEnabled();
@@ -208,15 +200,14 @@ bool ServiceLookupHandler::isEventToRequestAllowed(
     }
 
     // The request carries the payload of the event, so the client hosting the service must be
-    // authorized to receive the event.
-    const std::shared_ptr<TopicAuthorizationService> authService = TopicAuthorizationService::Instance();
-    return service->isManagedClient() ?
-        authService->isAuthorizedToSubscribe( service->getClientGuid(), eventTopic ) :
-        authService->isAuthorizedToSubscribe( service->getCertificatesUtHash(), eventTopic );
+    // authorized to receive the event. It must also be authorized to receive the request: otherwise
+    // the request would be without a destination.
+    return service->isAuthorizedToReceive( eventTopic ) && service->isAuthorizedToReceive( requestTopic );
 }
 
 /** {@inheritDoc} */
-bool ServiceLookupHandler::handleEvent( CoreMessageContext* context, DxlEvent* dxlEvent ) const
+bool ServiceLookupHandler::handleEvent(
+    CoreMessageContext* context, DxlEvent* dxlEvent, struct cert_hashes* certHashes ) const
 {
     const char* eventTopic = context->getTopic();
 
@@ -234,17 +225,16 @@ bool ServiceLookupHandler::handleEvent( CoreMessageContext* context, DxlEvent* d
     {
         mappedTopics.insert( eventTopic );
     }
-    char* wcTopic = CoreUtil::iterateWildcardBegin( eventTopic );
-    while( CoreUtil::iterateWildcardNext( wcTopic ) )
+    WildcardIterator wildcard( eventTopic );
+    while( wildcard.next() )
     {
-        const std::set<std::string> wcPrefixes = serviceRegistry.getRequestPrefixesForEvent( wcTopic );
+        const std::set<std::string> wcPrefixes = serviceRegistry.getRequestPrefixesForEvent( wildcard.get() );
         if( !wcPrefixes.empty() )
         {
-            mappedTopics.insert( wcTopic );
+            mappedTopics.insert( wildcard.get() );
             prefixes.insert( wcPrefixes.begin(), wcPrefixes.end() );
         }
     }
-    CoreUtil::iterateWildcardEnd( wcTopic );
 
     // One request per prefix, so that a registration cannot take the events away from the services
     // registered with another prefix
@@ -261,11 +251,40 @@ bool ServiceLookupHandler::handleEvent( CoreMessageContext* context, DxlEvent* d
             continue;
         }
 
+        // The prefix and the event topic can each be valid, but too large together
+        if( !dxl_is_topic_size_valid( requestTopic.c_str() ) )
+        {
+            static dxl::broker::common::LogLimiter limiter(
+                dxl::broker::common::LogLimiter::LEVEL_WARN, "events whose request topic is too long or has too many levels" );
+            const unsigned long count = limiter.hit();
+            if( count > 0 && SL_LOG.isWarnEnabled() )
+            {
+                SL_START << "Did not send " << count << " event(s) as a request, the request topic would "
+                    << "be too long for MQTT or have too many levels (most recently an event of client " << context->getSourceId()
+                    << ")" << SL_WARN_END;
+            }
+            continue;
+        }
+
+        // Messages of the broker are not subject to the topic authorization for sending. So make sure
+        // that the source of the event could have sent the request itself.
+        if( !AuthorizationHandler().isAuthorizedToSend( context->getCanonicalSourceId(),
+                context->isSourceBridge(), context->getContextFlags(), requestTopic.c_str(), certHashes ) )
+        {
+            if( SL_LOG.isDebugEnabled() )
+            {
+                SL_START << "The source of the event is not authorized to send the request: "
+                    << requestTopic << SL_DEBUG_END;
+            }
+            continue;
+        }
+
         serviceRegistrationPtr_t service = findServiceForTopic(
             requestTopic.c_str(), dxlEvent->getSourceTenantGuid(),
             [&]( const serviceRegistrationPtr_t& candidate )
             {
-                return isEventToRequestAllowed( candidate, mappedTopics, *prefix, eventTopic, dxlEvent );
+                return isEventToRequestAllowed(
+                    candidate, mappedTopics, *prefix, eventTopic, requestTopic.c_str(), dxlEvent );
             } );
 
         if( service.get() )
@@ -306,29 +325,43 @@ bool ServiceLookupHandler::handleEvent( CoreMessageContext* context, DxlEvent* d
 bool ServiceLookupHandler::handleErrorResponse( 
     CoreMessageContext* context, DxlErrorResponse* errorResponse ) const
 {
-    // If the fabric service is unavailable, remove from the service registry
-    if( errorResponse->getErrorCode() == FABRICSERVICEUNAVAILABLE )
+    // If the fabric service is unavailable, remove from the service registry. The broker has already
+    // done so for its own error responses (see NoRequestDestinationHandler).
+    if( errorResponse->getErrorCode() == FABRICSERVICEUNAVAILABLE && !context->isLocalBrokerSource() )
     {
         const char* serviceId = errorResponse->getDestinationServiceId();
         if( serviceId && ( strlen( serviceId ) > 0 ) )
         {
             serviceRegistrationPtr_t service =
                 ServiceRegistry::getInstance().findService( serviceId );
-            if( service.get() )
+            if( service.get() && (
+                context->isSourceBridge() ||
+                ( context->getContextFlags() & DXL_FLAG_LOCAL ) ||
+                ( service->getClientGuid() == context->getCanonicalSourceId() ) ||
+                ( service->getClientInstanceGuid() == context->getSourceId() ) ) )
             {
-                if( context->isSourceBridge() ||
-                    ( context->getContextFlags() & DXL_FLAG_LOCAL ) ||
-                    ( service->getClientGuid() == context->getCanonicalSourceId() ) ||
-                    ( service->getClientInstanceGuid() == context->getSourceId() ) )
+                // Unregister the service. But only if the error is from the broker the service is
+                // connected to: it may have moved to another one, and is not gone then. (The first
+                // broker sets the source of each message, also of those of its clients)
+                const char* sourceBrokerGuid = errorResponse->getSourceBrokerGuid();
+                if( sourceBrokerGuid && service->getBrokerGuid() == sourceBrokerGuid )
                 {
-                    // Unregister the service
                     ServiceRegistry::getInstance().unregisterService( serviceId );
                 }
-                else if( SL_LOG.isWarnEnabled() )
+            }
+            else if( service.get() )
+            {
+                static dxl::broker::common::LogLimiter limiter(
+                    dxl::broker::common::LogLimiter::LEVEL_WARN, "unauthorized FABRICSERVICEUNAVAILABLE messages" );
+                const unsigned long count = limiter.hit();
+                if( count > 0 && SL_LOG.isWarnEnabled() )
                 {
-                    SL_START << "Ignoring unauthorized FABRICSERVICEUNAVAILABLE for service "
-                        << serviceId << " from client " << context->getSourceId() << SL_WARN_END;
+                    SL_START << "Ignoring " << count << " unauthorized FABRICSERVICEUNAVAILABLE message(s), "
+                        << "most recently from client " << context->getSourceId() << SL_WARN_END;
                 }
+
+                // The other brokers trust this one, and would unregister the service
+                errorResponse->setDestinationServiceId( "" );
             }
         }
     }

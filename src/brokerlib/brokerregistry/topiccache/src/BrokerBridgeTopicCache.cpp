@@ -297,16 +297,15 @@ bool BrokerBridgeTopicCache::isSubscriber( const string& topic, bool* result )
     }
     else if( m_wildcardCount > 0 )  // Check for wildcards (if applicable)
     {
-        char* wcTopic = CoreUtil::iterateWildcardBegin( topic.c_str() );
-        while( CoreUtil::iterateWildcardNext( wcTopic ) )
+        WildcardIterator wildcard( topic );
+        while( wildcard.next() )
         {
-            if( m_topics.find( wcTopic ) != m_topics.end() )
+            if( m_topics.find( wildcard.get() ) != m_topics.end() )
             {
                 *result = true;
                 break;
             }
         }
-        CoreUtil::iterateWildcardEnd( wcTopic );
     }
 
     return true;

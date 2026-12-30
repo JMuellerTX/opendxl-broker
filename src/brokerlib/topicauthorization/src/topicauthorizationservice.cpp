@@ -53,10 +53,12 @@ bool TopicAuthorizationService::_isAuthorizedToSubscribe( shared_ptr<const Topic
             return true;
         }
 
-        char* wcTopic = CoreUtil::iterateWildcardBegin( topic.c_str() );
-        while( CoreUtil::iterateWildcardNext( wcTopic ) )
+        // No wildcard of the policy is longer, so what is behind that cannot make a difference.
+        // This is done for each recipient of a message, and clients choose the topics.
+        WildcardIterator wildcard( topic.substr( 0, state->getMaxTopicLength() ) );
+        while( wildcard.next() )
         {
-            if( state->isAuthorizedToSubscribe( key, wcTopic, &hit ) )
+            if( state->isAuthorizedToSubscribe( key, wildcard.get(), &hit ) )
             {
                 if( hit )
                 {
@@ -69,7 +71,6 @@ bool TopicAuthorizationService::_isAuthorizedToSubscribe( shared_ptr<const Topic
                 authorized = false;
             }
         }
-        CoreUtil::iterateWildcardEnd( wcTopic );
     }
 
     return authorized;
@@ -92,10 +93,12 @@ bool TopicAuthorizationService::_isAuthorizedToPublish( shared_ptr<const TopicAu
             return true;
         }
 
-        char* wcTopic = CoreUtil::iterateWildcardBegin( topic.c_str() );
-        while( CoreUtil::iterateWildcardNext( wcTopic ) )
+        // No wildcard of the policy is longer, so what is behind that cannot make a difference.
+        // This is done for each recipient of a message, and clients choose the topics.
+        WildcardIterator wildcard( topic.substr( 0, state->getMaxTopicLength() ) );
+        while( wildcard.next() )
         {
-            if( state->isAuthorizedToPublish( key, wcTopic, &hit ) )
+            if( state->isAuthorizedToPublish( key, wildcard.get(), &hit ) )
             {
                 if( hit )
                 {
@@ -108,7 +111,6 @@ bool TopicAuthorizationService::_isAuthorizedToPublish( shared_ptr<const TopicAu
                 authorized = false;
             }
         }
-        CoreUtil::iterateWildcardEnd( wcTopic );
     }
 
     return authorized;

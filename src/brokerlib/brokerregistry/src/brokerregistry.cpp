@@ -789,22 +789,13 @@ bool BrokerRegistry::isSubscriberInBroker( const std::string &brokerId, const st
         // Check for wildcards (if applicable)
         if( state.getTopicWildcardCount() > 0 )
         {
-            char* wcTopic = CoreUtil::iterateWildcardBegin( topic.c_str() );
-
-            bool found = false;
-            while( CoreUtil::iterateWildcardNext( wcTopic ) )
+            WildcardIterator wildcard( topic );
+            while( wildcard.next() )
             {
-                if( state.hasTopic( wcTopic ) )
+                if( state.hasTopic( wildcard.get() ) )
                 {
-                    found = true;
-                    break;
+                    return true;
                 }
-            }
-            CoreUtil::iterateWildcardEnd( wcTopic );
-
-            if( found )
-            {
-                return true;
             }
         }
     }

@@ -277,6 +277,14 @@ callback_mqtt(struct lws *wsi, enum lws_callback_reasons reason,
         break;
     }
 
+    case LWS_CALLBACK_OPENSSL_LOAD_EXTRA_SERVER_VERIFY_CERTS:
+    {
+        // Invoked once while the TLS context (user) of the listener is being created.
+        // libwebsockets has already disabled its session cache, but not the tickets.
+        mosquitto_disable_session_tickets((SSL_CTX*)user);
+        break;
+    }
+
     case LWS_CALLBACK_OPENSSL_PERFORM_CLIENT_CERT_VERIFICATION:
     {
         // Here are the parameters for this callback:

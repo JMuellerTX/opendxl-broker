@@ -368,7 +368,8 @@ int mqtt3_handle_connect(struct mosquitto_db *db, struct mosquitto *context)
             rc = 1;
             goto handle_connect_error;
         }
-        if(_mosquitto_topic_wildcard_pos_check(will_topic)){
+        /* DXL: The will is published, so its topic is not a filter and must not have wildcards */
+        if(_mosquitto_topic_wildcard_len_check(will_topic)){
             mqtt3_context_disconnect(db, context);
             rc = 1;
             goto handle_connect_error;

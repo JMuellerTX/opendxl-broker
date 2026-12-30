@@ -118,6 +118,10 @@ if [ ! -f $DVOL_CONSOLE_CONFIG_FILE ]; then
     sed -i "s,@BROKER_STATE_POLICY_FILE@,$DVOL_BROKER_STATE_POLICY_FILE,g" $DVOL_CONSOLE_CONFIG_FILE \
         || { fail 'Error setting broker state policy file in console configuration file.'; }
 fi
+# Contains the console password and the password of the client CA key. (On every
+# start, volumes of earlier versions have it readable for everyone)
+chmod 600 "$DVOL_CONSOLE_CONFIG_FILE" \
+    || echo "WARNING: unable to restrict access to $DVOL_CONSOLE_CONFIG_FILE" >&2
 if [ ! -f $DVOL_CONSOLE_CLIENT_CONFIG_FILE ]; then
     cp $DXLBROKER_CONSOLE_CLIENT_CONFIG_FILE $DVOL_CONSOLE_CLIENT_CONFIG_FILE \
         || { fail 'Error copying console client configuration file.'; }
@@ -199,11 +203,11 @@ if [ "$CONSOLE_ENABLED" = "true" ]; then
 
     # Through the environment rather than as awk -v, which would interpret a
     # backslash in the password as an escape sequence.
-    CONSOLE_USER="$CONSOLE_USER" CONSOLE_PASSWORD="$CONSOLE_PASSWORD" \
+    ( umask 077 && CONSOLE_USER="$CONSOLE_USER" CONSOLE_PASSWORD="$CONSOLE_PASSWORD" \
         awk 'BEGIN { u = ENVIRON["CONSOLE_USER"]; p = ENVIRON["CONSOLE_PASSWORD"] }
              /^username=/ { print "username=" u; next }
              /^password=/ { print "password=" p; next }
-             { print }' "$DVOL_CONSOLE_CONFIG_FILE" > "$DVOL_CONSOLE_CONFIG_FILE.new" \
+             { print }' "$DVOL_CONSOLE_CONFIG_FILE" > "$DVOL_CONSOLE_CONFIG_FILE.new" ) \
         || { fail 'Error setting console credentials.'; }
     mv "$DVOL_CONSOLE_CONFIG_FILE.new" "$DVOL_CONSOLE_CONFIG_FILE" \
         || { fail 'Error replacing the console configuration file.'; }

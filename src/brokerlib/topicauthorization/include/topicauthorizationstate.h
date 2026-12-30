@@ -73,6 +73,13 @@ public:
      */
     bool isWildcardingEnabled() const { return m_isWildcardingEnabled; }
 
+    /**
+     * Returns the length of the longest topic (or wildcard) of the policy
+     *
+     * @return  The length of the longest topic (or wildcard) of the policy
+     */
+    size_t getMaxTopicLength() const { return m_maxTopicLength; }
+
     /** Equality operator */
     bool operator==( const TopicAuthorizationState& rhs ) const;
     /** Inequality operator */
@@ -99,6 +106,8 @@ private:
     TopicAuthorizationStateData m_subscribers;
     /** Whether topic wildcarding is enabled */
     bool m_isWildcardingEnabled;
+    /** The length of the longest topic (or wildcard) of the policy */
+    size_t m_maxTopicLength;
 };
 
 }

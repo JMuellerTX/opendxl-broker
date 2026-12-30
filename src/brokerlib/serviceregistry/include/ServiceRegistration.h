@@ -330,6 +330,22 @@ public:
     bool isServiceAvailable( const char* tenantGuid ) const;
 
     /**
+     * Returns whether the topic matches one of the request channels, taking wildcards into account
+     *
+     * @param   topic The topic of a request
+     * @return  Whether the topic matches one of the request channels
+     */
+    bool hasRequestChannelFor( const std::string& topic ) const;
+
+    /**
+     * Returns whether the client hosting the service is authorized to receive the specified topic
+     *
+     * @param   topic The topic
+     * @return  Whether the client hosting the service is authorized to receive the topic
+     */
+    bool isAuthorizedToReceive( const std::string& topic ) const;
+
+    /**
      * Dump state of the registration
      */
     friend std::ostream& operator<<( std::ostream &out, const ServiceRegistration &reg );

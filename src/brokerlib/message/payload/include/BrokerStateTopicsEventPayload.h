@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <set>
 #include "include/unordered_set.h"
 
 #include "message/payload/include/AbstractBrokerTopicEventPayload.h"
@@ -29,7 +30,7 @@ public:
     static const uint8_t STATE_END      = 1 << 1;
 
     /** Topic type def */
-    typedef unordered_set<std::string> topics_t;
+    typedef std::set<std::string> topics_t;
 
     /** 
      * Constructor

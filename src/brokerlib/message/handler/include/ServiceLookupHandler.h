@@ -50,22 +50,26 @@ private:
      * @param   mappedTopics The registered event topics (including wildcards) matching the event
      * @param   prefix The request prefix that was found for the event
      * @param   eventTopic The topic of the event
+     * @param   requestTopic The topic of the request
      * @param   event The event
      * @return  Whether the service may receive the event as a request
      */
     bool isEventToRequestAllowed(
         const dxl::broker::service::serviceRegistrationPtr_t& service,
         const std::set<std::string>& mappedTopics, const std::string& prefix, const char* eventTopic,
-        dxl::broker::message::DxlEvent* event ) const;
+        const char* requestTopic, dxl::broker::message::DxlEvent* event ) const;
 
     /**
      * Handles the processing of a DXL event
      *
+     * @param   context The message context
+     * @param   event The event
+     * @param   certHashes The certificate hashes associated with the source of the event
      * @return  Whether the message should be propagated
      */
     bool handleEvent(
         dxl::broker::core::CoreMessageContext* context,
-        dxl::broker::message::DxlEvent* event ) const;
+        dxl::broker::message::DxlEvent* event, struct cert_hashes* certHashes ) const;
 
     /**
      * Handles the processing of a DXL error response

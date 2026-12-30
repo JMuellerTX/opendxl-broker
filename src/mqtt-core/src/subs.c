@@ -910,6 +910,9 @@ int mqtt3_sub_count(struct mosquitto_db *db, const char *topic, int *count, cons
     assert(db);
     assert(topic);
 
+    /* The topic is from the payload of a request. Nobody can subscribe to one that is too large. */
+    if(!dxl_is_topic_size_valid(topic)) return MOSQ_ERR_SUCCESS;
+
     if(_sub_topic_tokenise(topic, &tokens)) return 1;
 
     HASH_FIND_STR(db->subs.children_hash_table, tokens->topic, s);

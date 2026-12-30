@@ -1,0 +1,8 @@
+# Build products of the working directory. The makefiles do not know the dependencies on headers, so
+# object files of an earlier build would be linked even though they do not match the sources any more.
+**/*.o
+**/*.a
+src/mqtt-core/src/dxlbroker
+dxlbroker/bin/dxlbroker
+
+.git

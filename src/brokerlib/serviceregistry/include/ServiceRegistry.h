@@ -27,8 +27,33 @@ typedef unordered_map<std::string,ServiceZoneList> serviceZonesByNode_t;
 /** The service zones by node pointer type */
 typedef std::shared_ptr<serviceZonesByNode_t> serviceZonesByNodePtr_t;
 
-/** Event to request prefixes the services asked for (by event topic, or by client) */
-typedef unordered_map<std::string,std::set<std::string> > eventToRequestPrefixes_t;
+/**
+ * The maximum number of request channels per service
+ */
+const size_t MAX_REQUEST_CHANNELS_PER_SERVICE = 1000;
+
+/**
+ * Orders topics by their length first.
+ *
+ * Each level of the topic of a message is looked up as a wildcard. Clients choose the topics of
+ * messages as well as those of registrations, and both can have 64 KB. Hashing up to 200 wildcards
+ * for each message would take far too long, and so would comparing them to registered topics that
+ * only differ at the end. This way only those with the very same length have to be compared.
+ */
+struct TopicLess
+{
+    bool operator()( const std::string& lhs, const std::string& rhs ) const
+    {
+        return lhs.length() != rhs.length() ? lhs.length() < rhs.length() : lhs < rhs;
+    }
+};
+
+/**
+ * Event to request prefixes the services asked for (by event topic, or by client GUID).
+ *
+ * Not a hash map, just as the services by topic: see TopicLess.
+ */
+typedef std::map<std::string,std::set<std::string>,TopicLess> eventToRequestPrefixes_t;
 
 /** The name of the event to request topic meta-data property */
 const char EVENT_TO_REQUEST_TOPIC_PROP[] = "eventToRequestTopic";
@@ -38,7 +63,9 @@ const char EVENT_TO_REQUEST_PREFIX_PROP[] = "eventToRequestPrefix";
 
 /**
  * The maximum number of event to request prefixes per client. An event is sent as a request once
- * for each prefix, so this limits how often a client can multiply an event.
+ * for each prefix, so this limits how often a client can multiply an event. A client is identified
+ * by its GUID (the thumbprint of its certificate), not by its instance GUID. Otherwise it could
+ * avoid the limit by opening more connections.
  */
 const size_t EVENT_TO_REQUEST_MAX_PREFIXES_PER_CLIENT = 32;
 
@@ -98,8 +125,10 @@ public:
      *
      * @param   reg The service to unregister
      * @param   fireEvent Whether to fire an event informing other brokers of the unregistration
+     * @param   rebuildPrefixes Whether to rebuild the mapping of event topics to request prefixes
+     *          (if applicable). Otherwise the caller has to do it.
      */
-    void doUnregisterService( serviceRegistrationPtr_t reg, bool fireEvent );
+    void doUnregisterService( serviceRegistrationPtr_t reg, bool fireEvent, bool rebuildPrefixes = true );
 
     /**
      * Finds the service with the specified GUID
@@ -243,7 +272,8 @@ private:
     void decLocalSvc( serviceRegistrationPtr_t reg );
 
     /**
-     * Rebuilds the mapping of event topics to request prefixes
+     * Rebuilds the mapping of event topics to request prefixes. A prefix that is accepted remains
+     * so for as long as a service of the client uses it, even if the client has too many prefixes.
      */
     void rebuildEventToRequestPrefixMap();
 
@@ -284,8 +314,8 @@ private:
     unordered_map<std::string, serviceRegistrationPtr_t> m_servicesById;
     /** Service GUIDs by service type */
     std::multimap<std::string, serviceRegistrationPtr_t> m_servicesByType;
-    /** Services mapped by topic */
-    unordered_map<std::string, topicServicesPtr_t> m_servicesByTopic;
+    /** Services mapped by topic (not a hash map, see TopicLess) */
+    std::map<std::string, topicServicesPtr_t, TopicLess> m_servicesByTopic;
     /** Mutex used when updating service state */
     mutable std::mutex m_mutex;
     /** service zones by node (hub or broker) */

@@ -4,6 +4,7 @@
 
 
 #include "topicauthorization/include/topicauthorizationstate.h"
+#include <algorithm>
 #include <memory>
 #include <string>
 #include "include/unordered_map.h"
@@ -129,6 +130,23 @@ static bool hasWildcards( const TopicAuthorizationState::TopicAuthorizationState
     return false;
 }
 
+/**
+ * Returns the length of the longest topic (or wildcard) in the state
+ *
+ * @param   stateData The state data
+ * @return  The length of the longest topic (or wildcard) in the state
+ */
+static size_t getMaxLength( const TopicAuthorizationState::TopicAuthorizationStateData& stateData )
+{
+    size_t length = 0;
+    for( auto it = stateData.begin(); it != stateData.end(); ++it )
+    {
+        length = std::max( length, it->first.length() );
+    }
+
+    return length;
+}
+
 /** {@inheritDoc} */
 shared_ptr<TopicAuthorizationState> TopicAuthorizationState::CreateFromJsonFile(
     const string& configFile )
@@ -163,7 +181,8 @@ shared_ptr<TopicAuthorizationState> TopicAuthorizationState::CreateFromJsonFile(
 TopicAuthorizationState::TopicAuthorizationState(
     const TopicAuthorizationState::TopicAuthorizationStateData& publishers,
     const TopicAuthorizationState::TopicAuthorizationStateData& subscribers ) :
-    m_publishers( publishers ), m_subscribers( subscribers ), m_isWildcardingEnabled( false )
+    m_publishers( publishers ), m_subscribers( subscribers ), m_isWildcardingEnabled( false ),
+    m_maxTopicLength( std::max( getMaxLength( publishers ), getMaxLength( subscribers ) ) )
 {
     // Look for wildcards
     m_isWildcardingEnabled = hasWildcards( publishers ) || hasWildcards( subscribers );
@@ -181,7 +200,8 @@ bool TopicAuthorizationState::isAuthorized(
         *hit = false;
     }
 
-    auto topicitr = state.find( topic );
+    // Do not hash a topic that is too long to be in the policy anyway
+    auto topicitr = ( topic.length() > m_maxTopicLength ? state.end() : state.find( topic ) );
     if( topicitr == state.end() )
     {
         return true;

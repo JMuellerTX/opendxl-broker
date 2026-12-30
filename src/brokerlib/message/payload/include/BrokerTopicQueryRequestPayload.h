@@ -5,6 +5,8 @@
 #ifndef BROKERTOPICQUERYREQUESTPAYLOAD_H_
 #define BROKERTOPICQUERYREQUESTPAYLOAD_H_
 
+#include <set>
+#include <string>
 #include "include/unordered_set.h"
 #include "json/include/JsonReader.h"
 
@@ -43,14 +45,14 @@ public:
      *
      * @return  The query topics
      */
-    unordered_set<std::string> getQueryTopics() const { return m_queryTopics; }
+    std::set<std::string> getQueryTopics() const { return m_queryTopics; }
 
 private:
     /** The broker guid */
     std::string m_brokerGuid;
 
     /** The queried topics */
-    unordered_set<std::string> m_queryTopics;
+    std::set<std::string> m_queryTopics;
 };
 
 } /* namespace payload */

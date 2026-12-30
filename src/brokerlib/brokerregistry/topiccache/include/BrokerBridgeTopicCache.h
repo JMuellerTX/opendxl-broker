@@ -6,6 +6,8 @@
 #define BROKERBRIDGETOPICCACHE_H_
 
 #include <memory>
+#include <set>
+#include <string>
 #include "include/unordered_set.h"
 
 namespace dxl {
@@ -22,8 +24,8 @@ class BrokerTopicCache;
 /** Typedef for a collection of broker identifiers */
 typedef unordered_set<std::string> brokers_t;
 
-/** Typedef for the subscriptions */
-typedef unordered_set<std::string> cachesubs_t;
+/** Typedef for the subscriptions (not a hash set, see registry::subscriptions_t) */
+typedef std::set<std::string> cachesubs_t;
 
 /**
  * Contains a cache of the topics that are subscribed to via a particular bridge from

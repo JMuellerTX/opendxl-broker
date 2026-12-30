@@ -7,13 +7,71 @@
 #include "message/include/DxlMessage.h"
 #include "message/include/DxlMessageConstants.h"
 #include "message/include/DxlMessageService.h"
+#include "message/include/dxl_error_message.h"
+#include "message/handler/include/AuthorizationHandler.h"
 #include "core/include/CoreMessageHandlerService.h"
+#include "dxlcommon.h"
+#include "LogLimiter.h"
 #include <cstring>
 
 using namespace SimpleLogger;
 using namespace std;
 using namespace dxl::broker::message;
 using namespace dxl::broker::core;
+using dxl::broker::common::LogLimiter;
+using dxl::broker::common::toLogText;
+
+/**
+ * Logs that a message was rejected because only brokers may publish it
+ *
+ * @param   context The message context
+ */
+static void logBrokerOnlyMessage( const CoreMessageContext* context )
+{
+    static LogLimiter limiter( LogLimiter::LEVEL_ERROR, "broker-only messages of non-brokers" );
+    const unsigned long count = limiter.hit();
+    if( count > 0 )
+    {
+        SL_START << "A non-broker attempted to publish " << count << " broker-only message(s), most recently "
+            << context->getSourceId() << " (" << toLogText( context->getTopic() ) << ")" << SL_ERROR_END;
+    }
+}
+
+/**
+ * Invoked if a store handler failed, typically because the payload of a request is invalid
+ *
+ * @param   context The message context
+ * @param   what Describes the error
+ * @param   request The request to answer (NULL if the message is not to be answered)
+ */
+static void onStoreHandlerFailed( const CoreMessageContext* context, const char* what, const DxlRequest* request )
+{
+    const string error = toLogText( what );
+
+    static LogLimiter limiter( LogLimiter::LEVEL_ERROR, "failures of on store handlers" );
+    const unsigned long count = limiter.hit();
+    if( count > 0 )
+    {
+        SL_START << "Error while invoking on store handlers for " << count << " message(s), most recently of "
+            << context->getSourceId() << " (" << toLogText( context->getTopic() ) << "), " << error << SL_ERROR_END;
+    }
+
+    if( request )
+    {
+        // Without an answer the client would have to wait for its timeout
+        try
+        {
+            DxlMessageService& messageService = DxlMessageService::getInstance();
+            messageService.sendMessage( request->getReplyToTopic(),
+                *messageService.createErrorResponse( request, FABRICSERVICEUNAVAILABLE,
+                    ( "error while processing the request: " + error ).c_str() ) );
+        }
+        catch( const exception& ex )
+        {
+            SL_START << "Error while sending an error response, " << ex.what() << SL_ERROR_END;
+        }
+    }
+}
 
 /** {@inheritDoc} */
 CoreMessageHandlerService& CoreMessageHandlerService::getInstance()
@@ -67,11 +125,11 @@ bool CoreMessageHandlerService::onPublishMessage(
     }
     catch( const exception& ex )
     {
-        SL_START << "Error while invoking on publish handlers(" << topic << "), " << ex.what() << SL_ERROR_END;
+        SL_START << "Error while invoking on publish handlers(" << toLogText( topic ) << "), " << ex.what() << SL_ERROR_END;
     }
     catch( ... )
     {
-        SL_START << "Error while invoking on publish handlers(" << topic << "), unknown error" << SL_ERROR_END;
+        SL_START << "Error while invoking on publish handlers(" << toLogText( topic ) << "), unknown error" << SL_ERROR_END;
     }
 
     // An error occurred, don't allow publish
@@ -86,8 +144,7 @@ void CoreMessageHandlerService::fireOnStoreMessage(
 {
     if( handler->isBridgeSourceRequired() && !context->isSourceBridge() )
     {
-        SL_START << "A non-broker attempted to publish a broker-only message (" << 
-            context->getTopic() << ")" << SL_ERROR_END;
+        logBrokerOnlyMessage( context );
 
         // Don't allow publish
         context->setMessageInsertEnabled( false );
@@ -111,6 +168,9 @@ void CoreMessageHandlerService::onStoreMessage(
         new CoreMessageContext( sourceId, canonicalSourceId, isBridge, contextFlags, topic, payloadLen, payload );
     m_contexts[dbId] = context;
 
+    // The request to answer if a service of this broker fails to process it
+    const DxlRequest* brokerServiceRequest = NULL;
+
     try
     {
         // Clear output values
@@ -131,10 +191,24 @@ void CoreMessageHandlerService::onStoreMessage(
                     !strncmp( replyTo, DXL_BROKER_EVENT_PREFIX, strlen( DXL_BROKER_EVENT_PREFIX ) ) ||
                     !strncmp( replyTo, "/mcafee/service/", strlen( "/mcafee/service/" ) ) ||
                     strchr( replyTo, '#' ) != NULL ||
-                    strchr( replyTo, '+' ) != NULL )
+                    strchr( replyTo, '+' ) != NULL ||
+                    !dxl_is_topic_size_valid( replyTo ) ||
+                    // Do not let the broker send to a topic that the client may not send to. The
+                    // topics to answer clients are exempt: they are meant for the responses of
+                    // others, so a policy may well not allow a client to send to them.
+                    ( strncmp( replyTo, DXL_CLIENT_PREFIX, DXL_CLIENT_PREFIX_LEN ) &&
+                        !handler::AuthorizationHandler().isAuthorizedToSend(
+                            canonicalSourceId, isBridge, contextFlags, replyTo, certHashes ) ) )
                 {
-                    SL_START << "Rejecting request message with invalid replyToTopic: "
-                        << ( replyTo ? replyTo : "<null>" ) << SL_ERROR_END;
+                    // The topic is chosen by the client: do not log its content
+                    static LogLimiter limiter( LogLimiter::LEVEL_ERROR, "requests with an invalid replyToTopic" );
+                    const unsigned long count = limiter.hit();
+                    if( count > 0 )
+                    {
+                        SL_START << "Rejected " << count << " request message(s) with an invalid or "
+                            << "unauthorized replyToTopic, "
+                            << "most recently from client " << context->getSourceId() << SL_ERROR_END;
+                    }
                     context->setMessageInsertEnabled( false );
                     return;
                 }
@@ -149,6 +223,27 @@ void CoreMessageHandlerService::onStoreMessage(
                 // Exit, do not process any on store handlers
                 return;
             }
+
+            if( !context->isSourceBridge() && dxlMessage->isRequestMessage() &&
+                context->isDxlBrokerServiceRequest() )
+            {
+                brokerServiceRequest = context->getDxlRequest();
+            }
+        }
+        else if( !context->isSourceBridge() )
+        {
+            // The broker cannot set the source fields and "dxl.certs" of a message it is unable to
+            // parse. A client may still be able to parse it (for example with nil instead of a
+            // string), and would trust whatever the sender put there. So never forward it.
+            static LogLimiter limiter( LogLimiter::LEVEL_WARN, "messages that are not valid DXL messages" );
+            const unsigned long count = limiter.hit();
+            if( count > 0 && SL_LOG.isWarnEnabled() )
+            {
+                SL_START << "Dropped " << count << " message(s) that are not valid DXL messages, "
+                    << "most recently from client " << context->getSourceId() << SL_WARN_END;
+            }
+            context->setMessageInsertEnabled( false );
+            return;
         }
 
         // Global handlers
@@ -171,8 +266,7 @@ void CoreMessageHandlerService::onStoreMessage(
                 !strcmp( topic, DxlMessageConstants::CHANNEL_DXL_DUMPSERVICE_STATE_EVENT ) );
             if( !allowTestTopic )
             {
-                SL_START << "A non-broker attempted to publish a broker-only message (" <<
-                    context->getTopic() << ")" << SL_ERROR_END;
+                logBrokerOnlyMessage( context );
                 context->setMessageInsertEnabled( false );
             }
         }
@@ -196,11 +290,11 @@ void CoreMessageHandlerService::onStoreMessage(
     }
     catch( const exception& ex )
     {
-        SL_START << "Error while invoking on store handlers (" << topic << "), " << ex.what() << SL_ERROR_END;
+        onStoreHandlerFailed( context, ex.what(), brokerServiceRequest );
     }
     catch( ... )
     {
-        SL_START << "Error while invoking on store handlers (" << topic << "), unknown error" << SL_ERROR_END;
+        onStoreHandlerFailed( context, "unknown error", brokerServiceRequest );
     }
 
     // An error occurred, don't allow publish
@@ -221,7 +315,14 @@ bool CoreMessageHandlerService::onPreInsertPacketQueueExceeded(
     {
         ctx = iter->second;
         if( ctx )
-        {    
+        {
+            if( !ctx->isMessageInsertEnabled() )
+            {
+                // The message was rejected during on store. Do not answer it, its replyToTopic may
+                // be the reason for that.
+                return true;
+            }
+
             try
             {
                 bool isDxlMessage = ctx->isDxlMessage();
@@ -266,12 +367,12 @@ bool CoreMessageHandlerService::onPreInsertPacketQueueExceeded(
             catch( const exception& ex )
             {
                 SL_START << "Error while handling insert packet queue exceeded(" << 
-                    ctx->getTopic() << "), " << ex.what() << SL_ERROR_END;
+                    toLogText( ctx->getTopic() ) << "), " << ex.what() << SL_ERROR_END;
             }
             catch( ... )
             {
                 SL_START << "Error while handling insert packet queue exceeded(" << 
-                    ctx->getTopic() << "), unknown error" << SL_ERROR_END;
+                    toLogText( ctx->getTopic() ) << "), unknown error" << SL_ERROR_END;
             }
         }
     }
@@ -322,11 +423,11 @@ bool CoreMessageHandlerService::onInsertMessage( const char* destId, const char*
             }
             catch( const exception& ex )
             {
-                SL_START << "Error while invoking on insert handlers(" << ctx->getTopic() << "), " << ex.what() << SL_ERROR_END;
+                SL_START << "Error while invoking on insert handlers(" << toLogText( ctx->getTopic() ) << "), " << ex.what() << SL_ERROR_END;
             }
             catch( ... )
             {
-                SL_START << "Error while invoking on insert handlers(" << ctx->getTopic() << "), unknown error" << SL_ERROR_END;
+                SL_START << "Error while invoking on insert handlers(" << toLogText( ctx->getTopic() ) << "), unknown error" << SL_ERROR_END;
             }
 
             // An error occurred, don't allow insert
@@ -366,11 +467,11 @@ void CoreMessageHandlerService::onFinalizeMessage( uint64_t dbId )
             }
             catch( const exception& ex )
             {
-                SL_START << "Error while invoking on finalize handlers(" << ctx->getTopic() << "), " << ex.what() << SL_ERROR_END;
+                SL_START << "Error while invoking on finalize handlers(" << toLogText( ctx->getTopic() ) << "), " << ex.what() << SL_ERROR_END;
             }
             catch( ... )
             {
-                SL_START << "Error while invoking on finalize handlers(" << ctx->getTopic() << "), unknown error" << SL_ERROR_END;
+                SL_START << "Error while invoking on finalize handlers(" << toLogText( ctx->getTopic() ) << "), unknown error" << SL_ERROR_END;
             }
 
             m_contexts.erase( dbId );
@@ -425,6 +526,13 @@ void CoreMessageHandlerService::registerFinalizeHandler(
 /** {@inheritDoc} */
 void CoreMessageHandlerService::onCoreMaintenance( time_t time )
 {    
+    LogLimiter::reportPending( []( LogLimiter::Level level, const char* what, unsigned long count )
+    {
+        SL_START << "Since the last report: " << count << " more " << what << SL_FILE_LOC
+            << ( level == LogLimiter::LEVEL_ERROR ? SimpleLogger::error :
+                level == LogLimiter::LEVEL_WARN ? SimpleLogger::warn : SimpleLogger::info );
+    } );
+
     const int elapsedSecs = (const int)(time - m_messageTimingStart);
     if( ( m_messageTimingStart == 0 ) || ( elapsedSecs >= BrokerSettings::getMessageSampleSecs() ) )
     {

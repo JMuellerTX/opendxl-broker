@@ -40,6 +40,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include <util_mosq.h>
 
 #include "dxl.h"
+#include "LogLimiter.h"
 
 int mqtt3_packet_handle(struct mosquitto_db *db, struct mosquitto *context)
 {
@@ -119,7 +120,14 @@ int mqtt3_handle_publish(struct mosquitto_db *db, struct mosquitto *context)
     dup = 0;
     retain = 0;
     if(qos > 0){
-        _mosquitto_log_printf(NULL, MOSQ_LOG_ERR, "QoS > 0 is not supported, level specified=%d", qos);
+        static dxl::broker::common::LogLimiter limiter(dxl::broker::common::LogLimiter::LEVEL_ERROR,
+            "PUBLISH with QoS > 0");
+        unsigned long count = limiter.hit();
+        if(count > 0){
+            _mosquitto_log_printf(NULL, MOSQ_LOG_ERR,
+                "QoS > 0 is not supported, dropped %lu PUBLISH, most recently from %s with level specified=%d",
+                count, context->id, qos);
+        }
         return  MOSQ_ERR_SUCCESS;
     }
 #endif
@@ -180,7 +188,20 @@ int mqtt3_handle_publish(struct mosquitto_db *db, struct mosquitto *context)
     }
     if(_mosquitto_topic_wildcard_len_check(topic) != MOSQ_ERR_SUCCESS){
         /* Invalid publish topic, just swallow it. */
+        // DXL Begin
+        static dxl::broker::common::LogLimiter limiter(dxl::broker::common::LogLimiter::LEVEL_WARN, "PUBLISH with an invalid topic");
+        unsigned long count = limiter.hit();
+        if(count > 0){
+            _mosquitto_log_printf(NULL, MOSQ_LOG_WARNING,
+                "Rejected %lu PUBLISH with an invalid topic (wildcard, or more than %d bytes or %d separators), "
+                "most recently from %s.",
+                count, MQTT_MAX_TOPIC_LEN, MQTT_MAX_TOPIC_SEPARATORS, context->id);
+        }
         _mosquitto_free(topic);
+        /* The sender gets disconnected, unless it is another broker: that one only forwards what a
+         * client sent to it, and everyone else depends on the connection. */
+        if(context->is_bridge) return MOSQ_ERR_SUCCESS;
+        // DXL End
         return 1;
     }
 

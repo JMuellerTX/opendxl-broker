@@ -321,6 +321,17 @@ int mosquitto_process_client_certificate(X509_STORE_CTX *ctx, struct mosquitto *
     return succeeded;
 }
 
+void mosquitto_disable_session_tickets(SSL_CTX *ctx)
+{
+    /* When a session is resumed the certificate is not verified again. So the check for revoked
+     * certificates would be skipped, and the connection would be without certificate hashes. */
+    SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET);
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L
+    /* With TLS 1.3 the option only replaces the stateless tickets by stateful ones */
+    SSL_CTX_set_num_tickets(ctx, 0);
+#endif
+}
+
 static int client_certificate_verify(int preverify_ok, X509_STORE_CTX *ctx)
 {
     // Get the mosquitto context
@@ -520,6 +531,7 @@ int mqtt3_socket_listen(struct _mqtt3_listener *listener)
             SSL_CTX_set_options(listener->ssl_ctx, ssl_options);
             // Disable caching of sessions (DXL)
             SSL_CTX_set_session_cache_mode(listener->ssl_ctx, SSL_SESS_CACHE_OFF);
+            mosquitto_disable_session_tickets(listener->ssl_ctx);
 
 #ifdef SSL_MODE_RELEASE_BUFFERS
             /* Use even less memory per SSL connection. */

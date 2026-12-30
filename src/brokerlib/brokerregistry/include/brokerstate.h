@@ -10,6 +10,7 @@
 #include <ctime>
 #include <string>
 #include <functional>
+#include <set>
 #include "broker.h"
 
 namespace dxl {
@@ -26,8 +27,11 @@ namespace registry
     /** Type used to store counted connections */
     typedef unordered_map<std::string,uint32_t> countedConnections_t;
 
-    /** Type used to store subscriptions (topics) */
-    typedef unordered_set<std::string> subscriptions_t;
+    /**
+     * Type used to store subscriptions (topics). Not a hash set, as a long topic would have to be
+     * hashed once for each of its levels when looking for wildcards.
+     */
+    typedef std::set<std::string> subscriptions_t;
 }
 
 /**

@@ -13,6 +13,7 @@
 #include "message/payload/include/ServiceRegistryRegisterEventPayload.h"
 #include "serviceregistry/include/ServiceRegistry.h"
 #include "DxlFlags.h"
+#include "LogLimiter.h"
 #include "metrics/include/TenantMetricsService.h"
 
 using namespace std;
@@ -109,8 +110,16 @@ bool ServiceRegistryRegisterRequestHandler::onStoreMessage(
         }
         catch( const exception& ex )
         {
-            SL_START << "Error registering service (" << reg->getServiceGuid()
-                << "): " << ex.what() << SL_ERROR_END;
+            static dxl::broker::common::LogLimiter limiter(
+                dxl::broker::common::LogLimiter::LEVEL_ERROR, "failed service registrations" );
+            const unsigned long count = limiter.hit();
+            if( count > 0 )
+            {
+                SL_START << "Error registering " << count << " service(s), most recently one of client "
+                    << context->getSourceId() << " (" 
+                    << dxl::broker::common::toLogText( reg->getServiceGuid().c_str() )
+                    << "): " << ex.what() << SL_ERROR_END;
+            }
             response = messageService.createErrorResponse(
                 request,
                 FABRICSERVICEUNAVAILABLE,

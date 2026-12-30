@@ -9,6 +9,7 @@
 #include "message/handler/include/ServiceRegistryRegisterEventHandler.h"
 #include "message/payload/include/ServiceRegistryRegisterEventPayload.h"
 #include "serviceregistry/include/ServiceRegistry.h"
+#include "LogLimiter.h"
 
 using namespace std;
 using namespace dxl::broker::json;
@@ -45,9 +46,16 @@ bool ServiceRegistryRegisterEventHandler::onStoreMessage(
         }
         catch( const exception& ex )
         {
-            SL_START << "Ignoring invalid service registration event ("
-                << registerEventPayload.getServiceRegistration().getServiceGuid()
-                << "): " << ex.what() << SL_WARN_END;
+            static dxl::broker::common::LogLimiter limiter(
+                dxl::broker::common::LogLimiter::LEVEL_WARN, "invalid service registration events" );
+            const unsigned long count = limiter.hit();
+            if( count > 0 )
+            {
+                SL_START << "Ignoring " << count << " invalid service registration event(s), most recently ("
+                    << dxl::broker::common::toLogText(
+                        registerEventPayload.getServiceRegistration().getServiceGuid().c_str() )
+                    << "): " << ex.what() << SL_WARN_END;
+            }
             return false;
         }
     }

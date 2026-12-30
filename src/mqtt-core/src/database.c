@@ -43,6 +43,7 @@ static int max_queued = 100;
 // DXL Begin
 #include "search_optimization.h" 
 #include "dxl.h"
+#include "LogLimiter.h"
 
 struct _canonical_clientid_index_hash{
     char *canonical_id;
@@ -485,6 +486,26 @@ int mqtt3_db_message_insert(struct mosquitto_db *db, struct mosquitto *context, 
                 stored->source_id != NULL ? stored->source_id : "", context->id);
         return MOSQ_ERR_SUCCESS;        
     }
+
+    if(context->is_bridge && dir == mosq_md_out && db->config->message_size_limit){
+        /* The other broker closes the bridge if a message exceeds the limit. This broker may have
+         * made the message larger than it was when it was checked (source fields, routing). The
+         * check is done here and not earlier, as the recipient does exist: a request must not be
+         * answered with "service not found". */
+        size_t len = 2 + strlen(stored->msg.topic) +
+            (is_client_message ? stored->msg.client_payloadlen : stored->msg.payloadlen);
+        if(len > (size_t)db->config->message_size_limit){
+            static dxl::broker::common::LogLimiter limiter(dxl::broker::common::LogLimiter::LEVEL_WARN,
+                "messages to other brokers above the message size limit");
+            unsigned long count = limiter.hit();
+            if(count > 0){
+                _mosquitto_log_printf(NULL, MOSQ_LOG_WARNING,
+                    "Dropped %lu message(s) to other brokers above the message size limit, most recently one to %s.",
+                    count, context->id);
+            }
+            return 2;
+        }
+    }
     // DXL End
 
     msg = (struct mosquitto_client_msg *)_mosquitto_malloc(sizeof(struct mosquitto_client_msg));
@@ -573,6 +594,8 @@ int mqtt3_db_messages_easy_queue(struct mosquitto_db *db, struct mosquitto *cont
     assert(db);
 
     if(!topic) return MOSQ_ERR_INVAL;
+    /* DXL: Never store a message that cannot be sent, or whose topic has too many levels */
+    if(!dxl_is_topic_size_valid(topic)) return MOSQ_ERR_INVAL;
 
     if(context){
         source_id = context->id;
@@ -893,6 +916,27 @@ int mqtt3_db_message_release(struct mosquitto_db *db, struct mosquitto *context,
     }
 }
 
+// DXL Begin
+/* Whether the result of _mosquitto_send_publish() means that the message can never be sent, because
+ * it (or its topic, possibly after the topic mapping of a bridge) is too long for MQTT. Such a
+ * message has to be dropped: it must neither block the queue nor disconnect the recipient. */
+static bool _is_unsendable(struct mosquitto *context, int rc)
+{
+    static dxl::broker::common::LogLimiter limiter(dxl::broker::common::LogLimiter::LEVEL_WARN, "messages too long for MQTT");
+    unsigned long count;
+
+    if(rc != MOSQ_ERR_PAYLOAD_SIZE) return false;
+
+    count = limiter.hit();
+    if(count > 0){
+        _mosquitto_log_printf(NULL, MOSQ_LOG_WARNING,
+            "Dropped %lu message(s) that are too long for MQTT, most recently one to %s.",
+            count, context->id);
+    }
+    return true;
+}
+// DXL End
+
 int mqtt3_db_message_write(struct mosquitto *context)
 {
     int rc;
@@ -931,7 +975,7 @@ int mqtt3_db_message_write(struct mosquitto *context)
                 case mosq_ms_publish_qos0:
                     rc = _mosquitto_send_publish(context, mid, topic, payloadlen, payload, qos,
                             (retain != 0), (retries != 0));
-                    if(!rc){
+                    if(!rc || _is_unsendable(context, rc)){
                         _message_remove(context, &tail, last);
                     }else{
                         return rc;
@@ -945,6 +989,9 @@ int mqtt3_db_message_write(struct mosquitto *context)
                         tail->timestamp = mosquitto_time();
                         tail->dup = 1; /* Any retry attempts are a duplicate. */
                         tail->state = mosq_ms_wait_for_puback;
+                    }else if(_is_unsendable(context, rc)){
+                        _message_remove(context, &tail, last);
+                        break;
                     }else{
                         return rc;
                     }
@@ -959,6 +1006,9 @@ int mqtt3_db_message_write(struct mosquitto *context)
                         tail->timestamp = mosquitto_time();
                         tail->dup = 1; /* Any retry attempts are a duplicate. */
                         tail->state = mosq_ms_wait_for_pubrec;
+                    }else if(_is_unsendable(context, rc)){
+                        _message_remove(context, &tail, last);
+                        break;
                     }else{
                         return rc;
                     }

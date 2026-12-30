@@ -82,15 +82,86 @@ With these values an event on `/sample/event/a` also becomes a request on
 and carry matching metadata themselves. There is one request per prefix, so services with
 different prefixes all see the event.
 
-- The client hosting the service must be authorized to receive the event topic.
+- The client hosting the service must be authorized to receive both the event topic and the
+  request topic.
+- The client sending the event must be authorized to send to the request topic, just as if it
+  had sent the request itself. Otherwise the event is only delivered as an event.
 - Events sent to specific brokers, clients or tenants only reach a service that is among them.
 - The request carries the payload of the event, but not its other fields (such as `dxl.certs`).
-- A client can use at most 32 different prefixes; further ones are ignored.
+- At most 32 different prefixes can be used per client certificate (client GUID), counted over
+  all of its connections; further ones are ignored, with a warning in the broker log. Prefixes
+  in use are kept until no service uses them any more, then a waiting one takes the place.
+- The request topic can have at most 65535 bytes, the limit of MQTT, and at most 200 separators
+  (see below). A registered event topic that is too long together with the prefix is ignored, and
+  so is a single event whose request topic would exceed one of these limits.
 - In multi-tenant mode only services of the operator can receive events as requests.
 - Never transformed: events of the broker itself (`/mcafee/event/dxl/`), and events whose
   request topic would start with `/mcafee/service/dxl/`, `/mcafee/event/dxl/` or `/mcafee/client/`.
 - Ignored in the metadata: the topics `#` and `/#`, wildcards anywhere but in the last level,
-  `+`, and an empty prefix or one containing a wildcard.
+  `+`, and an empty prefix or one containing a wildcard or a NUL character.
+
+### Limits for topics
+
+- A topic can have at most 200 separators (`/`), just as in current versions of Mosquitto. A client
+  that publishes to a deeper topic, subscribes to or unsubscribes from one is disconnected. The
+  work for a message grows with the levels of its topic, so a single message could otherwise block
+  the broker for everyone else.
+- The topic of a will has to meet the same requirements as that of any other message: a client
+  whose will has a wildcard (`#`, `+`) in its topic, or too many levels, cannot connect.
+- The `replyToTopic` of a request can have neither wildcards nor too many levels. The client also
+  has to be authorized to send to it, except for `/mcafee/client/...`, which the DXL clients use.
+  The broker drops other requests without an answer, but logs their number.
+- A message that only exceeds `messageSizeLimit` once the broker has added its own fields still
+  reaches the clients of this broker, but is not forwarded to other brokers. They would close the
+  connection between the brokers because of it.
+
+### Services are only removed when they are gone
+
+If a request reaches nobody, the broker answers it with the error "unable to locate service for
+request" (`0x80000001`), and removes the service from the registry. It only does the latter if the
+service would have received the request. Otherwise any client could remove the services of others,
+as it chooses the `serviceId` of a request independently of its topic. All of the following is
+required:
+
+- The request was routed to the broker and the connection (client instance) that host the service.
+- Its topic matches one of the request channels of the service.
+- The client hosting the service is authorized to receive the topic.
+- In multi-tenant mode: the service is available for the tenant of the sender, and the request was
+  sent to the tenant of the service.
+
+If a client sets the `serviceId` of a request, it cannot choose the destination brokers and clients
+as well: they are ignored, and the request goes to where the service is registered.
+
+The error contains the `serviceId` of the request if the broker does not know the service (any
+more), and none if the service exists but does not match the request. Other brokers that receive
+such an error remove the service only if it is registered at the broker that sent the error. So a
+service that has meanwhile moved to another broker remains.
+
+A request to the broker itself (such as a service registration) that it cannot process, for example
+with a negative `ttlMins`, is answered with the same error code and a description, instead of no
+answer at all.
+
+A service can have at most 1000 request channels, each within the limits for topics above. A
+registration that exceeds this is rejected with an error.
+
+### TLS sessions are not resumed
+
+Neither listener issues session tickets, so each connection does a full handshake. When a session is
+resumed the client certificate is not verified again, and the check for revoked certificates would
+be skipped.
+
+### Only DXL messages are forwarded
+
+The broker sets the sender of each message (client, broker, tenant and `dxl.certs`). It cannot do
+so if it is unable to parse the message, so it drops messages of clients that are not valid DXL
+messages, instead of forwarding them unchanged. This also applies to messages that are nearly
+valid, such as one with `nil` as its payload or a number as the value of one of its other fields.
+The number of dropped messages is logged, at most once a minute.
+
+The same applies to other messages a client can cause at will, such as "Not authorized for send":
+one of them is logged with its details, and those of the following minute are only counted. With
+`logLevel=debug` each message rejected by the topic authorization is logged. If there is no further
+one, the number is logged on its own ("Since the last report: ..."), with the same log level.
 
 ### Testing against all four profiles at once
 
